@@ -23,9 +23,11 @@ codec from the browser's mic is what the radio modulates.
 """
 from __future__ import annotations
 
+import array
 import asyncio
 import fractions
 import threading
+import time
 from typing import Optional
 
 try:
@@ -88,13 +90,23 @@ class RxAudioTrack(MediaStreamTrack if AIORTC_AVAILABLE else object):
         return frame
 
 
+# Monotonic time of the last mic frame from any browser; read by the server to
+# report whether TX audio is really arriving (see WebRTCBridge.mic_active).
+_TX_STATE = {'t': 0.0, 'n': 0, 'fwd': 0, 'peak': 0}   # last frame time; frames received / played; peak played
+
+
 async def _consume_tx_track(track, playback: AlsaPlayback,
-                            stop: asyncio.Event):
+                            stop: asyncio.Event, gate=None):
     """Pull s16 audio frames from the browser's mic and play them.
 
     aiortc decodes incoming Opus → AudioFrame. The frame may not be at
     our target sample rate or layout, so we resample to 48 kHz mono s16
     using PyAV's AudioResampler.
+
+    If *gate* is given, frames are only played while it returns True (the
+    radio is keyed). Otherwise the mic audio would just pile up in the
+    codec's playback buffer, and the first words of a transmission would
+    be old audio.
     """
     resampler = av.AudioResampler(format='s16', layout='mono',
                                   rate=SAMPLE_RATE)
@@ -103,6 +115,8 @@ async def _consume_tx_track(track, playback: AlsaPlayback,
             frame = await track.recv()
         except Exception:
             break
+        _TX_STATE['t'] = time.monotonic()
+        _TX_STATE['n'] += 1
         resampled_frames = resampler.resample(frame)
         # PyAV ≥ 9 returns a list; older returns a single frame. Normalise.
         if not isinstance(resampled_frames, list):
@@ -110,10 +124,16 @@ async def _consume_tx_track(track, playback: AlsaPlayback,
         for rf in resampled_frames:
             if rf is None:
                 continue
+            if gate is not None and not gate():
+                continue
             # The plane buffer is padded for alignment (960 samples arrive as
             # 1984 bytes): send only the real mono s16 samples, or every 20 ms
             # frame is followed by 32 zero samples (a 48 Hz gap in the audio).
             buf = bytes(rf.planes[0])[:rf.samples * 2]
+            _TX_STATE['fwd'] += 1
+            pcm = array.array('h')
+            pcm.frombytes(buf[:len(buf) & ~1])
+            _TX_STATE['peak'] = max(_TX_STATE['peak'], max(map(abs, pcm), default=0))
             # aplay accepts arbitrary chunk sizes; no need to align to
             # our 20 ms frame boundary.
             playback.write_frame(buf)
@@ -141,6 +161,22 @@ class WebRTCBridge:
         self._consumer_tasks = []
         self._stop = asyncio.Event()
         self._started = threading.Event()
+
+    def mic_active(self) -> bool:
+        """True while browser mic audio has arrived in the last second."""
+        return (time.monotonic() - _TX_STATE['t']) < 1.0
+
+    def _tx_gate(self) -> bool:
+        """True while the radio is keyed, or a hold-to-talk key is held: only
+        then is browser mic audio played. (The audio starts flowing the instant
+        the button goes down, a moment before the radio reports it is keyed.)"""
+        r = self.radio
+        if getattr(r, 'transmitting', False):
+            return True
+        # A deadline in the past means "unkey pending" (the watchdog is
+        # retrying an unconfirmed unkey): no new audio for that.
+        dl = getattr(r, '_ptt_deadline', None)
+        return dl is not None and time.monotonic() <= dl
 
     def start(self) -> None:
         if self._thread:
@@ -213,7 +249,8 @@ class WebRTCBridge:
         def on_track(track):
             if track.kind == "audio":
                 task = asyncio.ensure_future(
-                    _consume_tx_track(track, self.playback, consumer_stop))
+                    _consume_tx_track(track, self.playback, consumer_stop,
+                                      gate=self._tx_gate))
                 self._consumer_tasks.append(task)
 
         @pc.on("connectionstatechange")

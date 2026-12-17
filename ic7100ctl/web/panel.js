@@ -812,7 +812,9 @@ function pollStatus() {
     }
     var audEl = document.getElementById('ic-audio-state');
     if (audEl) {
-      audEl.textContent = audio ? 'streaming' : 'no audio';
+      audEl.textContent = !audio ? 'no audio'
+        : window._micOk === false ? 'RX only, NO MIC' : 'streaming';
+      audEl.title = (audio && window._micOk === false) ? ('No microphone: ' + window._micWhy) : '';
       audEl.className = 'ic-val ' + (audio ? 'ok' : 'err');
     }
 
@@ -1021,6 +1023,10 @@ if (document.readyState === 'loading') {
         // RX-only fallback — keep going.
       }
     }
+    window._micOk = !!micStream;
+    window._micWhy = micStream ? '' : (window.isSecureContext
+      ? 'microphone permission was denied, or no microphone was found'
+      : 'this page is not https, so the browser blocks the microphone');
     pc = new RTCPeerConnection({ iceServers: [] });
     if (micStream) {
       pc.addTransceiver('audio', { direction: 'sendrecv' });
@@ -1097,6 +1103,7 @@ if (document.readyState === 'loading') {
       micStream = null;
     }
     rxEl.srcObject = null;
+    window._micOk = undefined; window._micWhy = '';
     btn.textContent = 'Start audio';
     btn.disabled = false;
     setStatus('audio: off');
@@ -1105,5 +1112,96 @@ if (document.readyState === 'loading') {
   btn.addEventListener('click', function () {
     if (pc) teardown();
     else startAudio();
+  });
+})();
+
+
+// ── Hold-to-talk PTT ────────────────────────────────────────────────────
+// Press and hold to transmit. Keepalives every 500 ms; the server unkeys by
+// itself if they stop. Any loss of focus/visibility/pointer releases.
+(function () {
+  var btn = document.getElementById('ic-ptt-btn');
+  if (!btn) return;
+  var held = false, timer = null, kaPending = false;
+  // Requests go out strictly in order (a release can never overtake the key-down),
+  // and at most one keepalive is queued at a time.
+  var chain = Promise.resolve();
+  function send(on, keepalive) {
+    var body = {cmd: 'ptt', state: on, hold: on};
+    if (keepalive) body.keepalive = true;   // server never re-keys on a keepalive
+    chain = chain.then(function () { return icPost(body); }).catch(function () {});
+    return chain;
+  }
+  function start() {
+    if (held) return;
+    held = true;
+    if (window._micOk === false) {          // keying works, but nothing will modulate it
+      icFeedback('No mic: ' + window._micWhy, true);
+    }
+    btn.classList.add('active');            // immediate feedback
+    send(true).then(function (d) {
+      if (d && d.ok === false) dropped('The radio did not key');
+    });
+    timer = setInterval(function () {
+      if (kaPending) return;
+      kaPending = true;
+      send(true, true).then(function (d) {
+        kaPending = false;
+        // The server answers ptt:false when the radio is not keyed: its
+        // watchdog unkeyed (keepalives arrived too late) or the key failed.
+        // It never re-keys on a keepalive, so stop showing "transmitting".
+        if (held && d && (d.ok === false || d.ptt === false)) {
+          dropped('Transmit stopped by the server. Release and press again');
+        }
+      });
+    }, 500);
+  }
+  // Still held, but the radio is not transmitting: show it and stop the
+  // keepalives. The release still goes out as normal.
+  function dropped(msg) {
+    btn.classList.remove('active');
+    clearInterval(timer); timer = null;
+    icFeedback(msg, true);
+  }
+  function stop() {
+    if (!held) return;
+    held = false;
+    clearInterval(timer); timer = null;
+    btn.classList.remove('active');
+    send(false).then(function (d) {
+      if (d && d.ok === false) {
+        // The server keeps retrying the unkey by itself; tell the operator.
+        icFeedback('Unkey not confirmed by the radio. The server keeps trying; check the radio', true);
+      }
+      pollStatus();
+    });
+  }
+  function down(e) {
+    e.preventDefault();
+    try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+    start();
+  }
+  btn.addEventListener('pointerdown', down);
+  btn.addEventListener('pointerup', stop);
+  btn.addEventListener('pointercancel', stop);
+  btn.addEventListener('lostpointercapture', stop);
+  btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  window.addEventListener('blur', stop);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) stop(); });
+
+  // Space bar = PTT while held (not while typing in a field).
+  function typing() {
+    var a = document.activeElement;
+    return a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.code !== 'Space' || typing()) return;
+    e.preventDefault();  // always, incl. auto-repeats, or the page scrolls while held
+    if (!e.repeat) start();
+  });
+  document.addEventListener('keyup', function (e) {
+    if (e.code !== 'Space') return;
+    e.preventDefault();
+    stop();
   });
 })();

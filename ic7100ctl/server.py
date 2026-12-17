@@ -35,6 +35,7 @@ inject a mock transport that quacks like `CIVTransport`.
 from __future__ import annotations
 
 import json
+import math
 import mimetypes
 import os
 import threading
@@ -119,17 +120,55 @@ class RadioServer:
         else:
             self._connected = True
 
+        self.radio.on_tx_start = self._tx_started   # one-line log per transmit
+        self.radio.on_tx_end = self._tx_ended
         self._refresh_state()  # seed initial snapshot
 
         self._poll_stop.clear()
         self._poll_thread = threading.Thread(
             target=self._poll_loop, name='ic7100-poll', daemon=True)
         self._poll_thread.start()
+        threading.Thread(target=self._ptt_watchdog, name='ic7100-ptt-wd',
+                         daemon=True).start()
 
         handler = _make_handler(self)
         self._httpd = ThreadingHTTPServer((self.host, self.port), handler)
         print(f"[RadioServer] Listening on http://{self.host}:{self.port}",
               flush=True)
+
+    def _ptt_watchdog(self) -> None:
+        """Unkey when a PTT deadline has passed, and keep trying until the
+        radio confirms it.
+
+        The deadline is set by hold-to-talk (keepalives stopped), and also by
+        an unkey the radio did not confirm. Two rules make this safe:
+        - The unkey is sent whether or not `transmitting` says keyed. That flag
+          only changes on a confirmed reply, so a key-down whose reply was lost
+          (or that is still in progress) can show "not keyed" while it is.
+        - The deadline is cleared only after a confirmed unkey. One CI-V
+          command lost to RF while keyed must not leave the radio transmitting.
+        """
+        r = self.radio
+        failing = False
+        while not self._poll_stop.wait(1.0 if failing else 0.25):
+            dl = getattr(r, '_ptt_deadline', None)
+            if dl is None or time.monotonic() <= dl:
+                continue
+            with _ptt_lock(r):
+                dl = getattr(r, '_ptt_deadline', None)
+                if dl is None or time.monotonic() <= dl:
+                    continue                    # a keepalive or a release got in first
+                if not failing:
+                    print("[RadioServer] PTT deadline passed, unkeying", flush=True)
+                if r.set_ptt(False):
+                    r._ptt_deadline = None
+                    if failing:
+                        print("[RadioServer] unkey confirmed by the radio", flush=True)
+                    failing = False
+                elif not failing:
+                    print("[RadioServer] the radio did not confirm the unkey; "
+                          "retrying every second until it does", flush=True)
+                    failing = True
 
     def serve_forever(self) -> None:
         if self._httpd is None:
@@ -165,6 +204,30 @@ class RadioServer:
         return cls(radio, **kwargs)
 
     # ----- polling -----
+
+    def _tx_started(self) -> None:
+        from . import webrtc
+        self._tx_frames0 = (webrtc._TX_STATE['n'], webrtc._TX_STATE['fwd'])
+        webrtc._TX_STATE['peak'] = 0
+
+    def _tx_ended(self, s: dict) -> None:
+        """One log line per transmit: what actually went out and, in DATA mode
+        (where the browser's mic is the modulation source), whether that audio
+        reached the radio."""
+        line = (f"[tx] {s['secs']:.1f} s on {s['freq_hz'] / 1e6:.4f} MHz {s['mode']} "
+                f"(DATA {'on' if s['data_mode'] else 'off'}, power set {s['rf_power']}%) | "
+                f"peaks raw: Po {s['po']} ALC {s['alc']} SWR {s['swr']}")
+        if s['data_mode'] and self.webrtc_bridge is not None:
+            from . import webrtc
+            n0, f0 = getattr(self, '_tx_frames0', (0, 0))
+            got, fwd = webrtc._TX_STATE['n'] - n0, webrtc._TX_STATE['fwd'] - f0
+            pk = webrtc._TX_STATE['peak']
+            level = f"{20 * math.log10(pk / 32768):.0f} dBFS" if pk else 'SILENT'
+            line += (f" | browser mic frames: {got} received, {fwd} sent to the radio"
+                     f" | mic peak {level}")
+            if not (fwd and pk):
+                line += " | WARNING: no mic audio reached the radio"
+        print(line, flush=True)
 
     def _poll_loop(self) -> None:
         t = getattr(self.radio, 't', None) or getattr(self.radio, 'transport', None)
@@ -235,7 +298,8 @@ class RadioServer:
                 traceback.print_exc()
 
             tick += 1
-            self._sleep(self.fast_interval)
+            # Radio not answering (off?): poll every 2 s instead of hammering the port.
+            self._sleep(2.0 if _radio_silent(t) else self.fast_interval)
 
     def _sleep(self, secs: float) -> None:
         # Wake up promptly on stop.
@@ -257,11 +321,13 @@ class RadioServer:
             # here so audio_rx is always None (the panel treats that as
             # "no audio" — fine for standalone CI-V-only use).
             'connected':         connected,
+            'radio_responding':  not _radio_silent(getattr(r, 't', None) or getattr(r, 'transport', None)),
             'serial_connected':  connected,
             'endpoint_name':     'ic7100',
             'audio_rx':          bool(self.webrtc_bridge is not None),
             'audio_enabled':     bool(self.webrtc_bridge is not None),
-            'input_active':      False,
+            'input_active':      bool(self.webrtc_bridge is not None
+                                      and self.webrtc_bridge.mic_active()),
             'rx_muted':          False,
             # Frequency / mode
             'freq':              (freq_hz / 1e6) if freq_hz else 0.0,
@@ -441,13 +507,58 @@ def _tx_only(r, attr: str) -> int:
     return int(getattr(r, attr, 0) or 0) if getattr(r, 'transmitting', False) else 0
 
 
+PTT_HOLD_TIMEOUT = 1.5  # s without a hold keepalive before auto-unkey
+
+_FALLBACK_PTT_LOCK = threading.RLock()
+
+
+def _ptt_lock(r):
+    """The radio's PTT lock (a mock radio may not have one)."""
+    return getattr(r, 'ptt_lock', None) or _FALLBACK_PTT_LOCK
+
+
+def _radio_silent(t) -> bool:
+    """The radio has stopped answering CI-V (switched off?). One threshold for
+    the slower polling and for `radio_responding`."""
+    if t is None:
+        return False
+    return getattr(t, 'consecutive_timeouts', 0) >= getattr(t, 'QUIET_AFTER_TIMEOUTS', 5)
+
+
 def _cmd_ptt(r, p):
-    if 'state' in p:
-        on = bool(p['state'])
-    else:
-        on = not bool(getattr(r, 'transmitting', False))
-    ok = r.set_ptt(on)
-    return _ok({'ptt': on}) if ok else _fail('set_ptt NG')
+    # Under the PTT lock: the watchdog must never see a half-done key/unkey.
+    with _ptt_lock(r):
+        if 'state' in p:
+            on = bool(p['state'])
+        else:
+            on = not bool(getattr(r, 'transmitting', False))
+        if on and p.get('hold'):
+            # Hold-to-talk: the page re-sends this every ~500 ms while the button
+            # (or Space) is held; the watchdog unkeys if the keepalives stop
+            # (tab closed, network drop), so the radio can never stay keyed.
+            if getattr(r, 'transmitting', False):
+                r._ptt_deadline = time.monotonic() + PTT_HOLD_TIMEOUT
+                return _ok({'ptt': True})    # keepalive only, already keyed
+            if p.get('keepalive'):
+                return _ok({'ptt': False})   # late keepalive after release, or the
+                                             # server unkeyed: never re-key
+            # Deadline first: if keying hangs or its reply is lost, the
+            # watchdog still unkeys (it does not trust `transmitting`).
+            r._ptt_deadline = time.monotonic() + PTT_HOLD_TIMEOUT
+            ok = r.set_ptt(True)
+            if ok:
+                # Count from when the radio keyed, not from the request: DATA on,
+                # SPLIT swaps and the key can take longer than the timeout.
+                r._ptt_deadline = time.monotonic() + PTT_HOLD_TIMEOUT
+            return _ok({'ptt': True}) if ok else _fail('set_ptt NG')
+        ok = r.set_ptt(on)
+        if on:
+            r._ptt_deadline = None           # a latched key (no hold): no deadline, as before
+        elif ok:
+            r._ptt_deadline = None
+        else:
+            r._ptt_deadline = time.monotonic()   # unkey not confirmed: the watchdog retries
+        return _ok({'ptt': on}) if ok else _fail('set_ptt NG')
 
 
 def _cmd_vfo(r, p):
@@ -826,6 +937,8 @@ def _make_handler(server: RadioServer):
                 self.send_response(200)
                 self.send_header('Content-Type', ctype)
                 self.send_header('Content-Length', str(len(body)))
+                # Revalidate every load so a redeploy shows up on a plain reload.
+                self.send_header('Cache-Control', 'no-cache')
                 self.end_headers()
                 self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError):

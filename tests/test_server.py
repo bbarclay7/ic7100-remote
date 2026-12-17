@@ -123,6 +123,47 @@ class ServerSmokeTests(unittest.TestCase):
         st = self._get_json('/ic7100/status')
         self.assertEqual((st['po'], st['swr'], st['alc']), (0, 0, 0))
 
+    def test_status_says_whether_the_radio_is_answering(self):
+        self.assertTrue(self._get_json('/ic7100/status')['radio_responding'])
+        self.transport.consecutive_timeouts = 9          # radio switched off
+        try:
+            self.server._refresh_state()
+            self.assertFalse(self._get_json('/ic7100/status')['radio_responding'])
+        finally:
+            del self.transport.consecutive_timeouts
+            self.server._refresh_state()
+
+    def test_static_files_are_revalidated_on_every_load(self):
+        for path in ('/', '/web/panel.js'):
+            with urllib.request.urlopen(f'{self.base}{path}', timeout=2) as r:
+                self.assertEqual(r.status, 200, path)
+                self.assertEqual(r.headers.get('Cache-Control'), 'no-cache', path)
+
+    def test_late_keepalive_does_not_rekey(self):
+        def key_frames():
+            return [f for f in self.transport.sent
+                    if f[4] == 0x1c and f[5] == 0x00 and f[6] == 0x01]
+        self.assertFalse(self.radio.transmitting)
+        n = len(key_frames())
+        r = self._post_json('/ic7100cmd', {'cmd': 'ptt', 'state': True, 'hold': True, 'keepalive': True})
+        self.assertTrue(r['ok'])
+        self.assertFalse(self.radio.transmitting)
+        self.assertEqual(len(key_frames()), n)   # nothing was sent to key the radio
+
+    def test_ptt_hold_unkeys_when_keepalives_stop(self):
+        def ptt_frames():
+            # key/unkey frames carry a data byte; the poller's reads (1c 00 FD) don't
+            return [f for f in self.transport.sent
+                    if f[4] == 0x1c and f[5] == 0x00 and f[6] in (0x00, 0x01)]
+        n = len(ptt_frames())
+        self._post_json('/ic7100cmd', {'cmd': 'ptt', 'state': True, 'hold': True})
+        self._post_json('/ic7100cmd', {'cmd': 'ptt', 'state': True, 'hold': True})
+        self.assertTrue(self.radio.transmitting)
+        self.assertEqual(len(ptt_frames()) - n, 1)  # keepalive does not re-key
+        time.sleep(2.2)  # PTT_HOLD_TIMEOUT 1.5 s + watchdog tick
+        self.assertFalse(self.radio.transmitting)
+        self.assertEqual(len(ptt_frames()) - n, 2)  # key + auto-unkey
+
     def test_post_mode(self):
         r = self._post_json('/ic7100cmd', {'cmd': 'mode', 'mode': 'FM'})
         self.assertTrue(r['ok'])
@@ -142,6 +183,95 @@ class ServerSmokeTests(unittest.TestCase):
             self.assertIn('ok', r)
         except HTTPError as e:
             self.assertLess(e.code, 500, "unknown cmd should not 500")
+
+
+class InputActiveTests(unittest.TestCase):
+    """input_active used to be hard-coded False; it must follow the browser's mic stream."""
+    def test_status_reports_whether_mic_audio_is_arriving(self):
+        class FakeBridge:
+            active = False
+            def mic_active(self): return self.active
+
+        bridge = FakeBridge()
+        radio = IC7100(MockCIVTransport(civ_addr=0x88))
+        port = _free_port()
+        server = RadioServer(radio, host='127.0.0.1', port=port, webrtc_bridge=bridge)
+        server.start()
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        time.sleep(0.1)
+        try:
+            def status():
+                server._refresh_state()
+                with urllib.request.urlopen(f'http://127.0.0.1:{port}/ic7100/status', timeout=2) as r:
+                    return json.loads(r.read().decode())
+            self.assertFalse(status()['input_active'])
+            bridge.active = True
+            self.assertTrue(status()['input_active'])
+        finally:
+            server.stop()
+
+    def test_no_bridge_means_no_input(self):
+        radio = IC7100(MockCIVTransport(civ_addr=0x88))
+        server = RadioServer(radio, host='127.0.0.1', port=_free_port())
+        server._refresh_state()
+        self.assertFalse(server.state['input_active'])
+
+
+class TxLogMicTests(unittest.TestCase):
+    """In DATA mode the log line says whether the browser's mic audio reached the radio."""
+    def _line(self, data_mode, frames_in, frames_fwd, peak, with_bridge=True):
+        import contextlib, io
+        from ic7100ctl import webrtc
+
+        class FakeBridge:
+            def mic_active(self): return True
+
+        radio = IC7100(MockCIVTransport(civ_addr=0x88))
+        server = RadioServer(radio, host='127.0.0.1', port=_free_port(),
+                             webrtc_bridge=FakeBridge() if with_bridge else None)
+        server._tx_started()
+        webrtc._TX_STATE['n'] += frames_in; webrtc._TX_STATE['fwd'] += frames_fwd
+        webrtc._TX_STATE['peak'] = peak
+        s = dict(secs=2.0, freq_hz=3_758_000, mode='LSB', data_mode=data_mode, rf_power=10, po=1, alc=2, swr=0)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            server._tx_ended(s)
+        return out.getvalue()
+
+    def test_audio_that_arrived_is_reported_with_its_level(self):
+        line = self._line(True, 100, 100, 16384)
+        self.assertIn('browser mic frames: 100 received, 100 sent to the radio', line)
+        self.assertIn('mic peak -6 dBFS', line)
+        self.assertNotIn('WARNING', line)
+
+    def test_silence_or_no_frames_is_flagged(self):
+        line = self._line(True, 100, 100, 0)
+        self.assertIn('mic peak SILENT', line)
+        self.assertIn('WARNING: no mic audio reached the radio', line)
+        self.assertIn('WARNING', self._line(True, 0, 0, 0))
+
+    def test_hand_mic_transmissions_do_not_warn(self):
+        line = self._line(False, 0, 0, 0)
+        self.assertNotIn('browser mic', line)
+        self.assertNotIn('WARNING', line)
+
+    def test_no_audio_bridge_means_no_mic_section(self):
+        self.assertNotIn('browser mic', self._line(True, 0, 0, 0, with_bridge=False))
+
+
+class TxLogLineTests(unittest.TestCase):
+    def test_one_line_per_transmit(self):
+        import contextlib, io
+        radio = IC7100(MockCIVTransport(civ_addr=0x88))
+        server = RadioServer(radio, host='127.0.0.1', port=_free_port())
+        s = dict(secs=2.7, freq_hz=3_758_000, mode='LSB', data_mode=True, rf_power=10, po=40, alc=155, swr=3)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            server._tx_ended(s)
+        line = out.getvalue()
+        self.assertEqual(line.count('\n'), 1)
+        self.assertIn('[tx] 2.7 s on 3.7580 MHz LSB (DATA on, power set 10%)', line)
+        self.assertIn('Po 40 ALC 155 SWR 3', line)
 
 
 if __name__ == '__main__':
