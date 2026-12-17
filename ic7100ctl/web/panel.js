@@ -1139,20 +1139,42 @@ if (document.readyState === 'loading') {
       icFeedback('No mic: ' + window._micWhy, true);
     }
     btn.classList.add('active');            // immediate feedback
-    send(true).then(function (d) {          // refused (e.g. radio error): drop the held look
-      if (d && d.ok === false) btn.classList.remove('active');
+    send(true).then(function (d) {
+      if (d && d.ok === false) dropped('The radio did not key');
     });
     timer = setInterval(function () {
       if (kaPending) return;
       kaPending = true;
-      send(true, true).then(function () { kaPending = false; });
+      send(true, true).then(function (d) {
+        kaPending = false;
+        // The server answers ptt:false when the radio is not keyed: its
+        // watchdog unkeyed (keepalives arrived too late) or the key failed.
+        // It never re-keys on a keepalive, so stop showing "transmitting".
+        if (held && d && (d.ok === false || d.ptt === false)) {
+          dropped('Transmit stopped by the server. Release and press again');
+        }
+      });
     }, 500);
+  }
+  // Still held, but the radio is not transmitting: show it and stop the
+  // keepalives. The release still goes out as normal.
+  function dropped(msg) {
+    btn.classList.remove('active');
+    clearInterval(timer); timer = null;
+    icFeedback(msg, true);
   }
   function stop() {
     if (!held) return;
     held = false;
     clearInterval(timer); timer = null;
-    send(false).then(pollStatus);
+    btn.classList.remove('active');
+    send(false).then(function (d) {
+      if (d && d.ok === false) {
+        // The server keeps retrying the unkey by itself; tell the operator.
+        icFeedback('Unkey not confirmed by the radio. The server keeps trying; check the radio', true);
+      }
+      pollStatus();
+    });
   }
   function down(e) {
     e.preventDefault();
