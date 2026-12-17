@@ -57,6 +57,11 @@ class ServerSmokeTests(unittest.TestCase):
             self.assertEqual(r.status, 200)
             return json.loads(r.read().decode())
 
+    def test_classic_layout_is_still_served(self):
+        with urllib.request.urlopen(f'{self.base}/classic', timeout=2) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn(b'ic-panel', r.read())
+
     def test_status_endpoint_returns_json(self):
         s = self._get_json('/ic7100/status')
         self.assertIsInstance(s, dict)

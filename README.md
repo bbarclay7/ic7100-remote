@@ -8,6 +8,12 @@ the live-tuner knobs actually track your finger.
 <!-- Drop a real screenshot in at docs/screenshot.png and it will render here. -->
 ![Screenshot](docs/screenshot.png)
 
+The default page (`/`) is laid out like the radio's head unit; the original layout is still at `/classic`. Both screenshots below were taken against a mock radio, so the meters sit at zero.
+
+![Head-unit layout](docs/screenshots/head-unit-layout.png)
+
+![Classic layout](docs/screenshots/classic-layout.png)
+
 ## What this is
 
 A single-process Python server that owns the IC-7100's CI-V serial port and

@@ -1114,6 +1114,11 @@ def _make_handler(server: RadioServer):
                     pass
                 return
 
+            # Previous (pre head-unit) layout, kept so it can be reverted to.
+            if path in ('/classic', '/classic/'):
+                return self._send_file(
+                    os.path.join(server.web_dir, 'index.classic.html'))
+
             # Static assets under /web/<filename>. Refuse path traversal.
             if path.startswith('/web/'):
                 rel = path[len('/web/'):]

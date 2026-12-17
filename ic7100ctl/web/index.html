@@ -9,7 +9,7 @@
 </head>
 <body>
 
-<h1>IC-7100 <span class="h1-sub">control panel</span></h1>
+<h1>IC-7100 <span class="h1-sub">control panel</span> <a class="h1-link" href="/classic">classic layout</a></h1>
 
 <!-- Offline state ------------------------------------------------------- -->
 <div id="ic-offline" class="ic-offline" style="display:none;">
@@ -42,8 +42,6 @@
     <button id="ic-audio-toggle" class="rb-sm" type="button" style="margin-left:6px"
             title="Start/stop WebRTC audio">Start audio</button>
     <audio id="ic-audio-rx" autoplay playsinline></audio>
-    <span class="sep">|</span>
-    <span class="ic-label">VFO:</span> <span id="ic-vfo-pill" class="ic-val">&mdash;</span>
     <span class="ic-spacer"></span>
     <span id="ic-tx-badge" class="ic-tx-badge">TX</span>
     <span id="ic-feedback" class="ic-val dim"></span>
@@ -63,68 +61,92 @@
     <div class="ic-row">
       <span class="ic-label" style="min-width:60px">Memory:</span>
       <button class="rb rb-sm" id="ic-mem-toggle" onclick="toggleMemoryMode()" title="Toggle VFO / Memory mode">MEM</button>
+      <button class="rb rb-sm ic-mem-danger" onclick="writeMemory()" title="Overwrite memory channel with current VFO">Write</button>
+      <button class="rb rb-sm ic-mem-danger" onclick="clearMemory()" title="Clear memory channel">Clear</button>
       <span class="ic-label">Ch:</span>
       <input id="ic-mem-ch" class="ic-input" type="number" min="1" max="99" step="1" value="1"
              style="width:5em" title="Memory channel 1–99"
              onchange="selectMemoryChannel()">
+      <span class="ic-label">Bank:</span>
+      <div class="ic-btn-row" id="ic-bank-row">
+        <button class="rb rb-sm" data-bank="A" onclick="selectMemoryBank('A')" title="Select memory bank A">A</button>
+        <button class="rb rb-sm" data-bank="B" onclick="selectMemoryBank('B')" title="Select memory bank B">B</button>
+        <button class="rb rb-sm" data-bank="C" onclick="selectMemoryBank('C')" title="Select memory bank C">C</button>
+        <button class="rb rb-sm" data-bank="D" onclick="selectMemoryBank('D')" title="Select memory bank D">D</button>
+        <button class="rb rb-sm" data-bank="E" onclick="selectMemoryBank('E')" title="Select memory bank E">E</button>
+      </div>
+      <span id="ic-bank-state" class="ic-label"></span>
       <button class="rb rb-sm" onclick="icCmd('call_channel')" title="Select dedicated CALL channel">CALL</button>
       <button class="rb rb-sm" onclick="icCmd('memory_to_vfo')" title="Copy memory channel to VFO">M&rarr;V</button>
-      <span class="ic-spacer"></span>
-      <button class="rb rb-sm ic-mem-danger" onclick="writeMemory()" title="Overwrite memory channel with current VFO">Write</button>
-      <button class="rb rb-sm ic-mem-danger" onclick="clearMemory()" title="Clear memory channel">Clear</button>
+      <span id="ic-nr-top"><span class="sep">|</span>
+      <span class="ic-label">NR:</span>
+      <label><input type="checkbox" id="ic-nr-on" onchange="icCmd('nr', {on: this.checked})"> on</label>
+      <input id="ic-nr-level" type="range" min="0" max="100" step="1" value="50" class="ic-slider"
+             style="max-width:120px"
+             oninput="document.getElementById('ic-nr-level-val').textContent = this.value + '%'"
+             onchange="icCmd('nr', {level: +this.value})">
+      <span id="ic-nr-level-val" class="ic-slider-val">50%</span></span>
     </div>
-    <div class="ic-row">
-      <div id="ic-freq" class="ic-freq-display" tabindex="0"
-           title="Click a digit then mouse-wheel or ↑/↓ to step. ←/→ move position."></div>
-      <div class="ic-row" style="flex-direction:column; align-items:flex-start; gap: var(--s-1);">
-        <div><span class="ic-label">Mode:</span> <span id="ic-mode-cur" class="ic-val">&mdash;</span></div>
-        <div><span class="ic-label">Filter:</span> <span id="ic-filter-cur" class="ic-val">&mdash;</span></div>
-      </div>
-      <div class="knob-cluster">
-        <div class="knob-wrap"
-             title="VFO tuning knob — drag to spin. Spin slow for fine steps, fast to cover ground. One detent = the highlighted frequency digit.">
+    <!-- Head-unit style display: mode / tone / filter on top, frequency,
+         memory name, annunciators, meters; MEMO/bank-channel and PTT at right. -->
+    <div class="lcd-wrap">
+      <div class="lcd-left">
+        
+        <div class="knob-wrap md pot"
+             title="RF gain, 0–100%. Turn it down on strong HF signals. Drag or scroll to set; double-click for 100%.">
           <div class="knob-dial">
             <div class="knob-base"></div>
-            <div id="ic-vfo-knob" class="knob"></div>
+            <div class="knob-arc"></div>
+            <div id="ic-rf-knob" class="knob pot"></div>
             <div class="knob-gloss"></div>
           </div>
-          <div id="ic-vfo-knob-cap" class="knob-cap">VFO</div>
+          <div id="ic-rf-knob-cap" class="knob-cap">RF Gain 100%</div>
         </div>
-        <div class="knob-wrap sm"
-             title="RIT offset knob — drag to spin. Gentle profile; one detent = the highlighted RIT digit.">
+        <div class="knob-wrap md pot"
+             title="Squelch threshold, 0–100% (0 = open, mainly FM). Drag to set; double-click for 20%. Centre LED lights green while squelch is open.">
           <div class="knob-dial">
             <div class="knob-base"></div>
-            <div id="ic-rit-knob" class="knob"></div>
+            <div class="knob-arc"></div>
+            <div id="ic-squelch-knob" class="knob pot"></div>
             <div class="knob-gloss"></div>
+            <div id="ic-squelch-led" class="knob-led" title="Green when squelch open"></div>
           </div>
-          <div id="ic-rit-knob-cap" class="knob-cap">RIT</div>
+          <div id="ic-squelch-knob-cap" class="knob-cap">Sql 0%</div>
         </div>
+        <div class="lcd-ptt">
+          <button class="rb ptt-btn" id="ic-ptt-btn" title="Hold to transmit (or hold Spacebar); release to stop">
+            <span class="trx-legend" aria-hidden="true"><span class="tx">TX</span><span class="rx">RX</span></span>
+            <span id="ic-trx-lamp" class="trx-lamp" title="Dark: squelched. Green: receiving. Red: transmitting."></span>
+            <span class="ptt-text">HOLD<br>TO TALK</span>
+            <span class="ptt-sub">or SPACEBAR</span>
+          </button>
+        </div>
+        <div class="knob-wrap md pot"
+             title="TX RF output power, 0–100%. Drag to set; double-click to zero.">
+          <div class="knob-dial">
+            <div class="knob-base"></div>
+            <div class="knob-arc"></div>
+            <div id="ic-pwr-knob" class="knob pot"></div>
+            <div class="knob-gloss"></div>
+            <div id="ic-pwr-led" class="knob-led" title="Red while transmitting"></div>
+          </div>
+          <div id="ic-pwr-knob-cap" class="knob-cap">PWR 0%</div>
+        </div>
+        
       </div>
-      <div class="ic-spacer"></div>
-      <button class="rb" id="ic-ptt-btn" title="Hold to transmit (or hold the Space bar); release to stop">PTT (hold)</button>
-    </div>
-    <!-- Tune-step row (TX antenna-port safety interlock row above this in
-         the gateway version was removed — see project notes; safety
-         belongs to the antenna plant, not a software toggle). -->
-    <div class="ic-row" style="margin-top: calc(-1 * var(--s-2));">
-      <span class="ic-label" style="min-width:60px">Step:</span>
-      <div class="ic-tune-steps" id="ic-tune-steps"></div>
-      <span class="ic-spacer"></span>
-      <span class="ic-label">Enter:</span>
-      <input id="ic-freq-typed" class="ic-input" type="text" inputmode="decimal"
-             placeholder="MHz" style="width:8em"
-             title="Type a frequency (MHz) then press Enter or tap Set">
-      <button class="rb rb-sm" onclick="applyTypedFreq()">Set</button>
-      <span class="ic-label" style="font-size:var(--f-xs)">tip: 14.2 → 14.200 MHz; 14200 → 14.200 MHz</span>
-    </div>
-    <div class="ic-row">
-      <span class="ic-label">Band:</span>
-      <div class="ic-btn-row" id="ic-band-row"></div>
-    </div>
-    <div class="ic-row">
-      <span class="ic-label">Mode:</span>
-      <div class="ic-btn-row" id="ic-mode-row"></div>
-    </div>
+      <div class="lcd" id="ic-lcd">
+        <div class="lcd-main">
+          <div class="lcd-top">
+          <div class="lcd-box lcd-tap" role="button" tabindex="0" title="Tap to change mode" onclick="openModeMenu(this)"><span id="ic-mode-cur" class="ic-mode-big">&mdash;</span></div>
+          <div id="ic-tone-ind" class="ic-tone-ind lcd-tone"></div>
+          <div class="lcd-box lcd-fil lcd-tap" role="button" tabindex="0" title="Tap to change filter" onclick="openFilterMenu(this)">FIL<span id="ic-filter-cur">&mdash;</span></div>
+        </div>
+          <div class="ic-freq-wrap">
+          <div id="ic-freq" class="ic-freq-display" tabindex="0"
+               title="Keyboard: ←/→ pick a digit, ↑/↓ step it (works anywhere on the page unless you are typing in a field). Click a digit or use the mouse wheel on it."></div>
+          <div id="ic-mem-name" class="ic-mem-name"></div>
+        </div>
+          <div id="ic-lcd-status" class="lcd-status"></div>
     <div class="ic-row">
       <span class="ic-label">S-meter:</span>
       <div class="ic-smeter-wrap" title="Receive signal strength">
@@ -133,8 +155,7 @@
       </div>
       <span id="ic-smeter-val" class="ic-val" style="min-width:3em;text-align:right">0</span>
     </div>
-    <!-- TX meters — live only while transmitting -->
-    <div class="ic-row">
+        <div class="ic-row">
       <span class="ic-label" title="TX power output">Po:</span>
       <div class="ic-smeter-wrap" title="TX power output">
         <div id="ic-po-fill" class="ic-txm-fill po"></div>
@@ -159,62 +180,88 @@
       <span id="ic-swr-val" class="ic-val" style="min-width:3.5em;text-align:right">&mdash;</span>
     </div>
     <div class="ic-row">
-      <div class="knob-cluster" style="gap: var(--s-5);">
-        <div class="knob-wrap md pot"
-             title="RX listening volume, 0–100%. Drag to set; double-click to mute. Mouse-wheel to nudge.">
-          <div class="knob-dial">
-            <div class="knob-base"></div>
-            <div class="knob-arc"></div>
-            <div id="ic-vol-knob" class="knob pot"></div>
-            <div class="knob-gloss"></div>
-            <div id="ic-vol-led" class="knob-led" title="Red when muted"></div>
-          </div>
-          <div id="ic-vol-knob-cap" class="knob-cap">Vol 100%</div>
+      <span class="ic-label" title="Speech compressor level">COMP:</span>
+      <div class="ic-smeter-wrap" title="Speech compressor level, 0-20 dB (TX only)">
+        <div id="ic-comp-fill" class="ic-txm-fill alc"></div>
+        <div class="ic-smeter-ticks"></div>
+      </div>
+      <span id="ic-comp-val" class="ic-val" style="min-width:3.5em;text-align:right">0 dB</span>
+    </div>
+    <div class="ic-row">
+      <span class="ic-label" title="PA drain current">ID:</span>
+      <div class="ic-smeter-wrap" title="PA drain current, 0-25 A (TX only)">
+        <div id="ic-id-fill" class="ic-txm-fill po"></div>
+        <div class="ic-smeter-ticks"></div>
+      </div>
+      <span id="ic-id-val" class="ic-val" style="min-width:3.5em;text-align:right">0 A</span>
+    </div>
+    <div class="ic-row">
+      <span class="ic-label" title="PA drain voltage">Vd:</span>
+      <div class="ic-smeter-wrap" title="Supply voltage, 10-16 V">
+        <div id="ic-vd-fill" class="ic-txm-fill vd"></div>
+        <div class="ic-smeter-ticks"></div>
+      </div>
+      <span id="ic-vd-val" class="ic-val" style="min-width:3.5em;text-align:right">&mdash;</span>
+    </div>
+      
+          <div class="lcd-memo-box">
+            <div class="lcd-memo" id="ic-memo" role="button" tabindex="0" onclick="toggleVfoMem()">
+          <div id="ic-memo-cap" class="lcd-memo-cap">&nbsp;</div>
+          <div id="ic-memo-id" class="lcd-memo-id">&nbsp;</div>
         </div>
-        <div class="knob-wrap md pot"
-             title="Squelch threshold, 0–100% (0 = open, mainly FM). Drag to set; double-click for 20%. Centre LED lights green while squelch is open.">
-          <div class="knob-dial">
-            <div class="knob-base"></div>
-            <div class="knob-arc"></div>
-            <div id="ic-squelch-knob" class="knob pot"></div>
-            <div class="knob-gloss"></div>
-            <div id="ic-squelch-led" class="knob-led" title="Green when squelch open"></div>
-          </div>
-          <div id="ic-squelch-knob-cap" class="knob-cap">Sql 0%</div>
+            <div class="lcd-chstep" id="ic-chstep" title="Previous / next programmed memory in this bank (or scroll over here)">
+          <button class="rb rb-sm" onclick="memStep(-1)">&#9664;</button>
+          <button class="rb rb-sm" onclick="memStep(1)">&#9654;</button>
         </div>
-        <div class="knob-wrap md pot"
-             title="TX RF output power, 0–100%. Drag to set; double-click to zero.">
-          <div class="knob-dial">
-            <div class="knob-base"></div>
-            <div class="knob-arc"></div>
-            <div id="ic-pwr-knob" class="knob pot"></div>
-            <div class="knob-gloss"></div>
-            <div id="ic-pwr-led" class="knob-led" title="Red while transmitting"></div>
           </div>
-          <div id="ic-pwr-knob-cap" class="knob-cap">PWR 0%</div>
         </div>
-        <div class="knob-wrap md pot"
-             title="TX microphone gain, 0–100%. Drag to set. Watch the ALC meter when setting SSB drive.">
-          <div class="knob-dial">
-            <div class="knob-base"></div>
-            <div class="knob-arc"></div>
-            <div id="ic-mic-knob" class="knob pot"></div>
-            <div class="knob-gloss"></div>
-          </div>
-          <div id="ic-mic-knob-cap" class="knob-cap">MIC 50%</div>
+      </div>
+      <div class="lcd-knobs">
+        <div class="ic-row lcd-enter">
+          <span class="ic-label">Enter:</span>
+          <input id="ic-freq-typed" class="ic-input" type="text" inputmode="decimal"
+                 placeholder="MHz" style="width:6.5em"
+                 title="Type a frequency in MHz, then press Enter or tap Set. tip: 14.2 → 14.200 MHz; 14200 → 14.200 MHz">
+          <button class="rb rb-sm" onclick="applyTypedFreq()">Set</button>
         </div>
-        <div class="knob-wrap md pot"
-             title="Radio front-panel AF (volume) knob, 0–100%.">
+        <div class="knob-wrap"
+             title="VFO tuning knob — drag to spin. Spin slow for fine steps, fast to cover ground. One detent = the highlighted frequency digit.">
           <div class="knob-dial">
             <div class="knob-base"></div>
-            <div class="knob-arc"></div>
-            <div id="ic-af-knob" class="knob pot"></div>
+            <div id="ic-vfo-knob" class="knob"></div>
             <div class="knob-gloss"></div>
           </div>
-          <div id="ic-af-knob-cap" class="knob-cap">AF 50%</div>
+          <div id="ic-vfo-knob-cap" class="knob-cap">VFO</div>
+        </div>
+        <div class="knob-wrap sm"
+             title="RIT offset knob — drag to spin. Gentle profile; one detent = the highlighted RIT digit.">
+          <div class="knob-dial">
+            <div class="knob-base"></div>
+            <div id="ic-rit-knob" class="knob"></div>
+            <div class="knob-gloss"></div>
+          </div>
+          <div id="ic-rit-knob-cap" class="knob-cap">RIT</div>
         </div>
       </div>
     </div>
+    
+    <!-- Tune-step row (TX antenna-port safety interlock row above this in
+         the gateway version was removed — see project notes; safety
+         belongs to the antenna plant, not a software toggle). -->
+    <div class="ic-stepband">
+    <div class="ic-stepband-l">
+    <div class="ic-row" style="margin-top: calc(-1 * var(--s-2));">
+      <span class="ic-label" style="min-width:60px">Step:</span>
+      <div class="ic-tune-steps" id="ic-tune-steps"></div>
+
+    </div>
+    <div class="ic-row">
+      <span class="ic-label">Band:</span>
+      <div class="ic-btn-row" id="ic-band-row"></div>
+    </div>
+    </div>
+    </div>
+    
   </div>
 
   <div class="ic-grid-2">
@@ -224,14 +271,14 @@
       <div class="ic-row">
         <label class="ic-label" style="min-width:80px">TX tone:</label>
         <select id="ic-ctcss-tx" class="ic-select"
-                title="CTCSS encode tone (Hz)"></select>
+                title="Repeater (TX) tone frequency, sent to the radio when you press Apply. The box turns the radio's TONE on or off."></select>
         <button class="rb rb-sm" onclick="icCtcssApply('tx')">Apply</button>
         <label><input type="checkbox" id="ic-ctcss-tx-on"> on</label>
       </div>
       <div class="ic-row">
         <label class="ic-label" style="min-width:80px">RX tone:</label>
         <select id="ic-ctcss-rx" class="ic-select"
-                title="TSQL tone (Hz) — used when FM squelch type is TSQL"></select>
+                title="Tone-squelch (RX) tone frequency. TSQL itself is switched in the FM Squelch card."></select>
         <button class="rb rb-sm" onclick="icCtcssApply('rx')">Apply</button>
       </div>
     </div>
@@ -277,64 +324,56 @@
 
     <div class="ic-row" style="margin-top: var(--s-2)">
       <span class="ic-label" style="min-width:60px">VFO:</span>
-      <label><input type="checkbox" id="ic-split-on" onchange="icCmd('split', {on: this.checked})"> Split</label>
-      <span class="sep">|</span>
-      <label><input type="checkbox" id="ic-rit-on"  onchange="icCmd('rit', {on: this.checked})"> RIT</label>
+      <span><label><input type="checkbox" id="ic-split-on" onchange="icCmd('split', {on: this.checked})"> Split</label></span>
+      
+      <span><label><input type="checkbox" id="ic-rit-on"  onchange="icCmd('rit', {on: this.checked})"> RIT</label>
       <div id="ic-rit-hz" class="ic-freq-display" tabindex="0"
            style="font-size: 1.4em; min-width: unset; padding: 0 var(--s-2);"
            title="Click a digit then mouse-wheel or ↑/↓ to step. ←/→ move position. Click ± to toggle sign."></div>
       <span class="ic-label">Hz</span>
-      <button class="rb rb-sm" onclick="_setRitHz(0)" title="Clear RIT offset to 0">Clr</button>
-      <span class="sep">|</span>
-      <label><input type="checkbox" id="ic-xit-on" onchange="icCmd('xit', {on: this.checked})"> XIT</label>
+      <button class="rb rb-sm" onclick="_setRitHz(0)" title="Clear RIT offset to 0">Clr</button></span>
+      
+      <span><label><input type="checkbox" id="ic-xit-on" onchange="icCmd('xit', {on: this.checked})"> XIT</label></span>
     </div>
 
     <div class="ic-row">
-      <span class="ic-label" style="min-width:60px">AGC:</span>
+      <span><span class="ic-label" style="min-width:60px">AGC:</span>
       <div class="ic-btn-row" id="ic-agc-row">
         <button class="rb rb-sm" data-agc="fast" onclick="icCmd('agc', {mode:'fast'})">Fast</button>
         <button class="rb rb-sm" data-agc="mid"  onclick="icCmd('agc', {mode:'mid'})">Mid</button>
         <button class="rb rb-sm" data-agc="slow" onclick="icCmd('agc', {mode:'slow'})">Slow</button>
-      </div>
-      <span class="sep">|</span>
-      <span class="ic-label">Preamp:</span>
+      </div></span>
+      
+      <span><span class="ic-label">Preamp:</span>
       <div class="ic-btn-row" id="ic-preamp-row">
         <button class="rb rb-sm" data-preamp="0" onclick="icCmd('preamp', {stage:0})">Off</button>
         <button class="rb rb-sm" data-preamp="1" onclick="icCmd('preamp', {stage:1})">P1</button>
         <button class="rb rb-sm" data-preamp="2" onclick="icCmd('preamp', {stage:2})">P2</button>
-      </div>
-      <span class="sep">|</span>
-      <label><input type="checkbox" id="ic-atten-on"
-                    onchange="icCmd('atten', {on: this.checked})"> Atten 20 dB</label>
+      </div></span>
+      
+      <span><label><input type="checkbox" id="ic-atten-on"
+                    onchange="icCmd('atten', {on: this.checked})"> Atten 20 dB</label></span>
     </div>
 
     <div class="ic-row">
-      <span class="ic-label" style="min-width:60px">NB:</span>
+      <span><span class="ic-label" style="min-width:60px">NB:</span>
       <label><input type="checkbox" id="ic-nb-on" onchange="icCmd('nb', {on: this.checked})"> on</label>
       <input id="ic-nb-level" type="range" min="0" max="100" step="1" value="50" class="ic-slider"
              style="max-width:160px"
              oninput="document.getElementById('ic-nb-level-val').textContent = this.value + '%'"
              onchange="icCmd('nb', {level: +this.value})">
-      <span id="ic-nb-level-val" class="ic-slider-val">50%</span>
-      <span class="sep">|</span>
-      <span class="ic-label">NR:</span>
-      <label><input type="checkbox" id="ic-nr-on" onchange="icCmd('nr', {on: this.checked})"> on</label>
-      <input id="ic-nr-level" type="range" min="0" max="100" step="1" value="50" class="ic-slider"
-             style="max-width:160px"
-             oninput="document.getElementById('ic-nr-level-val').textContent = this.value + '%'"
-             onchange="icCmd('nr', {level: +this.value})">
-      <span id="ic-nr-level-val" class="ic-slider-val">50%</span>
+      <span id="ic-nb-level-val" class="ic-slider-val">50%</span></span>
     </div>
 
     <div class="ic-row">
-      <span class="ic-label" style="min-width:60px">Filter:</span>
+      <span><span class="ic-label" style="min-width:60px">Filter:</span>
       <div class="ic-btn-row" id="ic-filter-row">
         <button class="rb rb-sm" data-filter="1" onclick="icCmd('filter', {idx:1})">FIL1</button>
         <button class="rb rb-sm" data-filter="2" onclick="icCmd('filter', {idx:2})">FIL2</button>
         <button class="rb rb-sm" data-filter="3" onclick="icCmd('filter', {idx:3})">FIL3</button>
-      </div>
-      <span class="sep">|</span>
-      <span class="ic-label">IF shift:</span>
+      </div></span>
+      
+      <span><span class="ic-label">IF shift:</span>
       <input id="ic-ifshift" type="range" min="0" max="100" step="1" value="50" class="ic-slider"
              style="max-width:200px"
              oninput="document.getElementById('ic-ifshift-val').textContent = this.value + '%'"
@@ -344,31 +383,28 @@
           var el = document.getElementById('ic-ifshift'); el.value = 50;
           document.getElementById('ic-ifshift-val').textContent = '50%';
           icCmd('if_shift', {pct: 50});"
-          title="Reset IF shift to center">Center</button>
+          title="Reset IF shift to center">Center</button></span>
+    </div>
+    <div class="ic-row" id="ic-hf-swc">
+      <span><span class="ic-label" title="Processing applied to your browser microphone before it is sent. The radio's own compressor does not act on this audio.">Browser mic:</span>
+      <label><input type="checkbox" id="ic-swc-on"> compress</label>
+      <span class="ic-label">Amount:</span>
+      <input id="ic-swc-amt" class="ic-slider" type="range" min="0" max="100" step="1" value="50" style="max-width:150px">
+      <span id="ic-swc-amt-val" class="ic-val" style="min-width:3em">50%</span></span>
+      
+      <span><span class="ic-label">Level:</span>
+      <input id="ic-mic-level" class="ic-slider" type="range" min="0" max="200" step="1" value="100" style="max-width:150px">
+      <span id="ic-mic-level-val" class="ic-val" style="min-width:3em">100%</span></span>
+    </div>
+    <div class="ic-row" id="ic-hf-tx">
+      <span><span class="ic-label" title="TX trim: gain after all the processing. The radio's ALC saturates near -12 dBFS of USB drive, so the final peaks are usually best kept just under that.">TX trim:</span>
+      <input id="ic-tx-trim" class="ic-slider" type="range" min="-24" max="0" step="1" value="0" style="max-width:150px">
+      <span id="ic-tx-trim-val" class="ic-val" style="min-width:4em">0 dB</span></span>
+      <label class="ic-label"><input type="checkbox" id="ic-preemph"> FM pre-emphasis</label>
     </div>
   </details>
 
   <!-- Raw CI-V console (debug) -->
-  <details class="ic-card">
-    <summary class="ic-card-title" style="cursor:pointer">Browser mic</summary>
-    <div class="ic-row" style="margin-top: var(--s-2)">
-      <span class="ic-label" style="min-width:60px" title="Processing applied to your browser microphone before it is sent. The radio's own compressor does not act on this audio.">Mic:</span>
-      <label><input type="checkbox" id="ic-swc-on"> compress</label>
-      <input id="ic-swc-amt" class="ic-slider" type="range" min="0" max="100" step="1" value="50" style="max-width:150px">
-      <span id="ic-swc-amt-val" class="ic-slider-val">50%</span>
-      <span class="sep">|</span>
-      <span class="ic-label">Level:</span>
-      <input id="ic-mic-level" class="ic-slider" type="range" min="0" max="200" step="1" value="100" style="max-width:150px">
-      <span id="ic-mic-level-val" class="ic-slider-val">100%</span>
-      <span class="sep">|</span>
-      <span class="ic-label" title="Gain after all processing. The radio's ALC saturates near -12 dBFS of USB drive, so the final peaks are usually best kept just under that.">TX trim:</span>
-      <input id="ic-tx-trim" class="ic-slider" type="range" min="-24" max="0" step="1" value="0" style="max-width:150px">
-      <span id="ic-tx-trim-val" class="ic-slider-val">0 dB</span>
-      <span class="sep">|</span>
-      <label><input type="checkbox" id="ic-preemph"> FM pre-emphasis</label>
-    </div>
-  </details>
-
   <details class="ic-card">
     <summary class="ic-card-title" style="cursor:pointer">Raw CI-V Console</summary>
     <div class="ic-row" style="margin-top: var(--s-2)">

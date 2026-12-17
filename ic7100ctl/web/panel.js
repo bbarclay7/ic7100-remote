@@ -54,22 +54,70 @@ function toggleMemoryMode() {
     icCmd('memory_mode', {on: true});
   }
 }
+// Both are idempotent, so they always send: the shown mode can be an inference.
+// Walk the programmed memories in the current bank (the head unit's M-CH dial).
+// Steps pile up while a request is in flight and go out as one.
+var _memStepPending = 0, _memStepBusy = false, _memWheelAcc = 0;
+function memStep(n) { _memStepPending += n; _flushMemStep(); }
+function _flushMemStep() {
+  if (_memStepBusy || !_memStepPending) return;
+  var n = _memStepPending; _memStepPending = 0; _memStepBusy = true;
+  icCmd('memory_step', {n: n}).then(function () { _memStepBusy = false; _flushMemStep(); },
+                                    function () { _memStepBusy = false; });
+}
+(function () {
+  function hook() {
+    ['ic-memo', 'ic-chstep'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('wheel', function (e) {
+        e.preventDefault();
+        var n;
+        if (e.deltaMode === 0 && Math.abs(e.deltaY) < 50) {   // trackpad
+          _memWheelAcc += -e.deltaY;
+          n = Math.trunc(_memWheelAcc / 25);
+          if (n === 0) return;
+          _memWheelAcc -= n * 25;
+        } else {
+          n = e.deltaY < 0 ? 1 : -1;                           // mouse notch
+        }
+        memStep(n);
+      }, {passive: false});
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', hook); else hook();
+})();
+
+var _inMem = false;   // memory mode as shown (set by the panel or inferred); see pollStatus
+// Tap the MEMO/VFO block, like the head unit: switch to the other mode.
+function toggleVfoMem() { if (_inMem) setVfoMode(); else setMemMode(); }
+function setVfoMode() { icCmd('vfo', {vfo: _activeVfo || 'A'}); }
+function setMemMode() { icCmd('memory_mode', {on: true}); }
+var _memChAt = 0;
 function selectMemoryChannel() {
   var el = document.getElementById('ic-mem-ch');
   var n = parseInt(el.value, 10);
   if (isNaN(n) || n < 1) n = 1;
   if (n > 99) n = 99;
   el.value = n;
+  _memChAt = Date.now();   // the status poll must not put the old number back while this is in flight
   icCmd('memory_select', {channel: n});
 }
+var _memBank = null;
+function selectMemoryBank(b) {
+  icCmd('memory_bank', {bank: b});
+}
+function _bankLabel() { return _memBank ? _memBank + '-' : ''; }
 function writeMemory() {
   var ch = parseInt(document.getElementById('ic-mem-ch').value, 10) || 0;
-  if (!window.confirm('Overwrite memory channel ' + ch + ' with current VFO?')) return;
+  if (!window.confirm('Overwrite memory channel ' + _bankLabel() + ch + ' with current VFO?' +
+      (_memBank ? '' : '\n(Active bank unknown: select a bank first to be sure.)'))) return;
   icCmd('memory_write');
 }
 function clearMemory() {
   var ch = parseInt(document.getElementById('ic-mem-ch').value, 10) || 0;
-  if (!window.confirm('Clear memory channel ' + ch + '?')) return;
+  if (!window.confirm('Clear memory channel ' + _bankLabel() + ch + '?' +
+      (_memBank ? '' : '\n(Active bank unknown: select a bank first to be sure.)'))) return;
   icCmd('memory_clear');
 }
 var _activeVfo = null;
@@ -98,6 +146,7 @@ function buildBandRow() {
 }
 function buildModeRow() {
   var row = document.getElementById('ic-mode-row');
+  if (!row) return;   // head-unit layout has no mode row: the mode box opens a menu
   IC_MODES.forEach(function(m) {
     var btn = document.createElement('button');
     btn.className = 'rb rb-sm';
@@ -106,6 +155,44 @@ function buildModeRow() {
     btn.onclick = function() { icCmd('mode', {mode: m}); };
     row.appendChild(btn);
   });
+}
+
+// ── Head-unit style pick menus: tap the mode box / filter box ──────────
+var _lcdMenu = null;
+function closeLcdMenu() { if (_lcdMenu) { _lcdMenu.remove(); _lcdMenu = null; } }
+function openLcdMenu(anchor, items, current, onPick) {
+  var wasOpenHere = _lcdMenu && _lcdMenu._anchor === anchor;
+  closeLcdMenu();
+  if (wasOpenHere) return;                       // second tap closes it
+  var m = document.createElement('div');
+  m.className = 'lcd-menu';
+  m._anchor = anchor;
+  items.forEach(function (it) {
+    var b = document.createElement('button');
+    b.className = 'rb rb-sm' + (String(it.value) === String(current) ? ' active' : '');
+    b.textContent = it.label;
+    b.onclick = function (e) { e.stopPropagation(); closeLcdMenu(); onPick(it.value); };
+    m.appendChild(b);
+  });
+  var r = anchor.getBoundingClientRect();
+  m.style.left = (window.scrollX + r.left) + 'px';
+  m.style.top = (window.scrollY + r.bottom + 4) + 'px';
+  document.body.appendChild(m);
+  _lcdMenu = m;
+}
+document.addEventListener('click', function (e) {
+  if (_lcdMenu && !_lcdMenu.contains(e.target) && !_lcdMenu._anchor.contains(e.target)) closeLcdMenu();
+});
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeLcdMenu(); });
+function openModeMenu(anchor) {
+  var cur = (document.getElementById('ic-mode-cur') || {}).textContent;
+  openLcdMenu(anchor, IC_MODES.map(function (m) { return {label: m, value: m}; }), cur,
+              function (m) { icCmd('mode', {mode: m}); });
+}
+function openFilterMenu(anchor) {
+  var cur = (document.getElementById('ic-filter-cur') || {}).textContent;
+  openLcdMenu(anchor, [1, 2, 3].map(function (i) { return {label: 'FIL' + i, value: i}; }), cur,
+              function (i) { icCmd('filter', {idx: i}); });
 }
 
 // ── Freq display: digit-row "spin the knob" controller ─────────────────
@@ -206,11 +293,31 @@ function initFreqDisplay() {
     e.preventDefault();
     var target = e.target.closest('.ic-fd');
     var pos = target ? +target.dataset.pos : _activePos;
-    var dir = e.deltaY < 0 ? +1 : -1;
-    _stepFreq(dir * Math.pow(10, pos));
+    var n;
+    if (e.deltaMode === 0 && Math.abs(e.deltaY) < 50) {   // trackpad: accumulate
+      _freqWheelAcc += -e.deltaY;
+      n = Math.trunc(_freqWheelAcc / 25);
+      if (n === 0) return;
+      _freqWheelAcc -= n * 25;
+    } else {                                              // mouse notch
+      n = e.deltaY < 0 ? 1 : -1;
+    }
+    _stepFreq(n * Math.pow(10, pos));
   }, {passive: false});
 
-  el.addEventListener('keydown', function(e) {
+  // Also works anywhere on the page, not only after clicking the frequency: arrows and Page keys
+  // tune unless you are typing in a field (or in the RIT display, which has its own keys).
+  document.addEventListener('keydown', function(e) {
+    var a = document.activeElement, t = e.target;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+    if (!/^(Arrow(Up|Down|Left|Right)|Page(Up|Down))$/.test(e.key)) return;
+    if (t.closest && t.closest('#ic-freq, #ic-rit-hz')) return;       // their own handlers run
+    if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
+    if (_lcdMenu) return;
+    freqKey(e);
+  });
+  el.addEventListener('keydown', function(e) { freqKey(e); });
+  function freqKey(e) {
     if (e.key === 'ArrowUp')   { e.preventDefault(); _stepFreq( Math.pow(10, _activePos)); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); _stepFreq(-Math.pow(10, _activePos)); }
     else if (e.key === 'ArrowLeft')  { e.preventDefault(); _moveActivePos(+1); }
@@ -225,7 +332,7 @@ function initFreqDisplay() {
       _stepFreq(delta);
       if (_activePos > 0) _moveActivePos(-1);
     }
-  });
+  }
 }
 
 function buildStepRow() {
@@ -401,6 +508,12 @@ function setRitDisplay(hz) {
 // ── Tuning knobs — drag-to-spin VFO / RIT controls ─────────────────────
 var KNOB_VFO = {degPerDetent: 7,   accelKnee: 220, accelSpan: 1200, accelMax: 8, accelExp: 1.7};
 var KNOB_RIT = {degPerDetent: 7.2, accelKnee: 280, accelSpan: 1700, accelMax: 3, accelExp: 1.6};
+// Drag style: straight-line (right/up = up) by default; add ?knob=circular to
+// the page address for the original around-the-centre drag.
+var KNOB_LINEAR = !/[?&]knob=circular/.test(location.search);
+var KNOB_PX_PER_DETENT = 4;   // px of drag per detent in linear mode
+var WHEEL_PX_PER_DETENT = 25; // trackpad scroll px per detent
+var _freqWheelAcc = 0;       // trackpad scroll accumulator for the frequency digits
 
 function _fmtStep(hz) {
   if (hz >= 1e6) return (hz / 1e6) + ' MHz';
@@ -418,10 +531,12 @@ function _knobAccelGain(speed, p) {
 function makeTuningKnob(opts) {
   var el = opts.el;
   if (!el) return;
+  var hit = opts.hitEl || el;   // what responds to the finger/mouse (phones: the whole pad)
   var p = opts.profile;
   var rotation = 0;
   var dragging = false;
   var prevAngle = 0;
+  var prevX = 0, prevY = 0;
   var prevT = 0;
   var emaSpeed = 0;
   var accum = 0;
@@ -439,23 +554,32 @@ function makeTuningKnob(opts) {
       Math.min(1, (gain - 1) / (p.accelMax - 1)).toFixed(3));
   }
 
-  el.addEventListener('pointerdown', function(e) {
+  hit.addEventListener('pointerdown', function(e) {
     dragging = true;
     el.classList.add('spinning');
-    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+    try { hit.setPointerCapture(e.pointerId); } catch (_) {}
     prevAngle = angleAt(e, centre());
+    prevX = e.clientX; prevY = e.clientY;
     prevT = performance.now();
     emaSpeed = 0; accum = 0;
     e.preventDefault();
   });
 
-  el.addEventListener('pointermove', function(e) {
+  hit.addEventListener('pointermove', function(e) {
     if (!dragging) return;
-    var ang = angleAt(e, centre());
-    var dAng = ang - prevAngle;
-    if (dAng > 180) dAng -= 360;
-    else if (dAng < -180) dAng += 360;
-    prevAngle = ang;
+    var dAng;
+    if (KNOB_LINEAR) {
+      var dxy = (e.pointerType === 'touch') ? (e.clientX - prevX)        // finger: sideways only
+                                            : ((e.clientX - prevX) - (e.clientY - prevY));
+      dAng = dxy * (p.degPerDetent / KNOB_PX_PER_DETENT);
+      prevX = e.clientX; prevY = e.clientY;
+    } else {
+      var ang = angleAt(e, centre());
+      dAng = ang - prevAngle;
+      if (dAng > 180) dAng -= 360;
+      else if (dAng < -180) dAng += 360;
+      prevAngle = ang;
+    }
 
     var now = performance.now();
     var dt = Math.max((now - prevT) / 1000, 0.001);
@@ -482,32 +606,46 @@ function makeTuningKnob(opts) {
     dragging = false;
     el.classList.remove('spinning');
     spinGlow(1);
-    try { el.releasePointerCapture(e.pointerId); } catch (_) {}
+    try { hit.releasePointerCapture(e.pointerId); } catch (_) {}
   }
-  el.addEventListener('pointerup', release);
-  el.addEventListener('pointercancel', release);
+  hit.addEventListener('pointerup', release);
+  hit.addEventListener('pointercancel', release);
 
-  el.addEventListener('wheel', function(e) {
+  // Wheel / two-finger scroll over the knob (no click held). A mouse notch
+  // is one big event: one step. A trackpad is many tiny pixel events:
+  // accumulate them and step every WHEEL_PX_PER_DETENT px. Scroll up = up.
+  var wheelAcc = 0;
+  hit.addEventListener('wheel', function(e) {
     e.preventDefault();
     var now = performance.now();
     var dt = Math.max((now - wheelT) / 1000, 0.001);
     wheelT = now;
-    var dir = e.deltaY < 0 ? 1 : -1;
-    emaSpeed = emaSpeed * 0.5 + (p.degPerDetent / dt) * 0.5;
+    var n;
+    if (e.deltaMode === 0 && Math.abs(e.deltaY) < 50) {          // trackpad
+      wheelAcc += -e.deltaY;
+      n = Math.trunc(wheelAcc / WHEEL_PX_PER_DETENT);
+      if (n === 0) return;
+      wheelAcc -= n * WHEEL_PX_PER_DETENT;
+    } else {                                                      // mouse notch
+      n = e.deltaY < 0 ? 1 : -1;
+    }
+    emaSpeed = emaSpeed * 0.5 + (Math.abs(n) * p.degPerDetent / dt) * 0.5;
     var gain = _knobAccelGain(emaSpeed, p);
     var mult = Math.max(1, Math.round(gain));
-    rotation += dir * p.degPerDetent * mult;
+    rotation += n * p.degPerDetent * mult;
     el.style.transform = 'rotate(' + rotation.toFixed(2) + 'deg)';
     spinGlow(gain);
-    opts.onStep(dir * mult * opts.baseStep());
+    opts.onStep(n * mult * opts.baseStep());
     clearTimeout(el._wheelGlow);
     el._wheelGlow = setTimeout(function() { spinGlow(1); }, 180);
   }, {passive: false});
 }
 
 function initTuningKnobs() {
+  var vfoEl = document.getElementById('ic-vfo-knob');
   makeTuningKnob({
-    el: document.getElementById('ic-vfo-knob'),
+    el: vfoEl,
+    hitEl: vfoEl ? vfoEl.closest('.knob-wrap') : null,
     profile: KNOB_VFO,
     baseStep: function() { return Math.pow(10, _activePos); },
     onStep: function(d) { _stepFreq(d); }});
@@ -604,10 +742,22 @@ function makePotKnob(opts) {
   el.addEventListener('pointerup', release);
   el.addEventListener('pointercancel', release);
 
+  // Scroll / two-finger swipe over the knob. A mouse notch is one step; a
+  // trackpad sends many tiny pixel events, so those add up (25 px per step).
+  var wheelAcc = 0;
   el.addEventListener('wheel', function(e) {
     e.preventDefault();
     var step = opts.wheelStep || Math.max(1, Math.round((max - min) / 50));
-    setValue(value + (e.deltaY < 0 ? step : -step));
+    var n;
+    if (e.deltaMode === 0 && Math.abs(e.deltaY) < 50) {          // trackpad
+      wheelAcc += -e.deltaY;
+      n = Math.trunc(wheelAcc / WHEEL_PX_PER_DETENT);
+      if (n === 0) return;
+      wheelAcc -= n * WHEEL_PX_PER_DETENT;
+    } else {                                                      // mouse notch
+      n = e.deltaY < 0 ? 1 : -1;
+    }
+    setValue(value + n * step);
   }, {passive: false});
 
   render();
@@ -625,7 +775,7 @@ function makePotKnob(opts) {
   };
 }
 
-var _volKnob = null, _sqlKnob = null, _pwrKnob = null, _micKnob = null, _afKnob = null;
+var _volKnob = null, _rfKnob = null, _sqlKnob = null, _pwrKnob = null, _micKnob = null, _afKnob = null;
 function initPotKnobs() {
   _volKnob = makePotKnob({
     el: document.getElementById('ic-vol-knob'),
@@ -638,6 +788,15 @@ function initPotKnobs() {
       if (led) led.classList.toggle('led-red', v === 0);
     },
     onChange: function(v) { return icCmd('vol', {value: v}); }});
+  _rfKnob = makePotKnob({
+    el: document.getElementById('ic-rf-knob'),
+    min: 0, max: 100, value: 100, wheelStep: 2, resetValue: 100,
+    chase: true,
+    onRender: function(v) {
+      var c = document.getElementById('ic-rf-knob-cap');
+      if (c) c.textContent = 'RF Gain ' + v + '%';
+    },
+    onChange: function(v) { return icCmd('rf_gain', {pct: v}); }});
   _sqlKnob = makePotKnob({
     el: document.getElementById('ic-squelch-knob'),
     min: 0, max: 100, value: 0, wheelStep: 2, resetValue: 20,
@@ -758,15 +917,110 @@ function setOfflineFlags(connected, civ, audio) {
 }
 
 // SWR meter raw (0–255) → VSWR ratio. IC-7100 meter breakpoints.
-function swrRatio(raw) {
-  var pts = [[0, 1.0], [48, 1.5], [80, 2.0], [120, 3.0], [255, 5.0]];
+// Meter calibration for the IC-7100 (raw CI-V 0-255 -> physical units), from
+// Hamlib's IC-7100 backend. Piecewise linear between points.
+var IC_CAL = {
+  s:    [[0, -54], [124, 0], [241, 60]],           // dB rel. S9; S9 anchored at 124 (Hamlib: 120), measured on this radio
+  swr:  [[0, 1.0], [48, 1.5], [80, 2.0], [120, 3.0], [240, 6.0]],
+  po:   [[0, 0], [21, 5], [43, 10], [65, 15], [83, 20], [95, 25], [105, 30],
+         [114, 35], [124, 40], [143, 50], [183, 75], [213, 100], [255, 120]],  // W
+  comp: [[0, 0], [130, 15], [241, 30]],            // dB
+  vd:   [[0, 0], [13, 10], [241, 16]],             // V
+  id:   [[0, 0], [97, 10], [146, 15], [241, 25]]   // A
+};
+function calInterp(pts, raw) {
+  if (raw <= pts[0][0]) return pts[0][1];
   for (var i = 1; i < pts.length; i++) {
     if (raw <= pts[i][0]) {
       var a = pts[i - 1], b = pts[i];
       return a[1] + (b[1] - a[1]) * (raw - a[0]) / (b[0] - a[0]);
     }
   }
-  return 5.0;
+  return pts[pts.length - 1][1];
+}
+function swrRatio(raw) { return calInterp(IC_CAL.swr, raw); }
+// S-meter reading as an operator would say it: S0-S9, then S9+10/20/30...
+// (nearest 10 dB; finer than that isn't how signals are reported).
+function sLabel(raw) {
+  var db = calInterp(IC_CAL.s, raw);              // 0 at S9, 6 dB per S unit
+  if (db <= 0) return 'S' + Math.max(0, Math.round(9 + db / 6));
+  var over = Math.round(db / 10) * 10;
+  return over ? 'S9+' + over : 'S9';
+}
+// Peak-hold marker on a bar: remembers the highest recent reading and shows it
+// as a thin line for the hold time after the bar falls below it. The hold time
+// (3 s / 10 s / 30 s / until the bar is clicked) is cycled by clicking the
+// S-meter label and remembered in this browser; 0 means "until clicked".
+var PEAK_HOLDS = [3000, 10000, 30000, 0], _peaks = {}, _peakHold = 3000;
+try { var _ph = parseInt(localStorage.getItem('peakHold'), 10);
+      if (PEAK_HOLDS.indexOf(_ph) >= 0) _peakHold = _ph; } catch (_) {}
+function peakHoldName() { return _peakHold ? (_peakHold / 1000) + ' s' : 'until clicked'; }
+function cyclePeakHold() {
+  _peakHold = PEAK_HOLDS[(PEAK_HOLDS.indexOf(_peakHold) + 1) % PEAK_HOLDS.length];
+  try { localStorage.setItem('peakHold', String(_peakHold)); } catch (_) {}
+  _peaks = {};
+  decoratePeakControls();
+}
+// Returns the held peak (raw) while the marker is showing, else null.
+function updatePeak(fillId, raw, nowMs) {
+  var f = document.getElementById(fillId);
+  if (!f || !f.parentNode) return null;
+  var wrap = f.parentNode, m = wrap.querySelector('.ic-peak');
+  if (!m) { m = document.createElement('div'); m.className = 'ic-peak'; wrap.appendChild(m); }
+  var now = (nowMs === undefined) ? performance.now() : nowMs;
+  var p = _peaks[fillId] || {v: 0, t: now};
+  if (raw >= p.v || (_peakHold && now - p.t > _peakHold)) p = {v: raw, t: now};   // new high, or hold expired
+  _peaks[fillId] = p;
+  var show = p.v - raw > 3;                       // only once the bar has dropped below it
+  m.style.display = show ? 'block' : 'none';
+  m.style.left = Math.min(100, p.v * 100 / 255).toFixed(1) + '%';
+  return show ? p.v : null;
+}
+function resetPeak(fillId) { delete _peaks[fillId]; }
+// S-meter label cycles the hold time; clicking the bar clears the peak.
+function decoratePeakControls() {
+  var f = document.getElementById('ic-smeter-fill');
+  if (!f) return;
+  var wrap = f.parentNode, row = wrap.closest('.ic-row');
+  var label = row && row.querySelector('.ic-label');
+  if (label) {
+    label.style.cursor = 'pointer';
+    label.title = 'Peak hold: ' + peakHoldName() + '. Click to change (3 s, 10 s, 30 s, until clicked).';
+    label.onclick = cyclePeakHold;
+  }
+  wrap.style.cursor = 'pointer';
+  wrap.onclick = function () { resetPeak('ic-smeter-fill'); };
+  wrap.title = 'Receive signal strength. Click to clear the peak marker.';
+}
+// Tick labels under a bar, placed by raw value (bars are raw/255 wide).
+function decorateMeter(fillId, ticks) {
+  var f = document.getElementById(fillId);
+  if (!f || !f.parentNode || f.parentNode.parentNode.classList.contains('ic-meter')) return;
+  var wrap = f.parentNode, outer = document.createElement('div');
+  var row = wrap.closest('.ic-row'), lab = row && row.querySelector('.ic-label');
+  if (lab) lab.style.minWidth = '5.5em';          // same label width on every meter row
+  outer.className = 'ic-meter';
+  wrap.parentNode.insertBefore(outer, wrap);
+  outer.appendChild(wrap);
+  var strip = document.createElement('div');
+  strip.className = 'ic-scale';
+  ticks.forEach(function (t) {
+    var sp = document.createElement('span');
+    sp.style.left = (t[0] * 100 / 255).toFixed(2) + '%';
+    sp.textContent = t[1];
+    strip.appendChild(sp);
+  });
+  outer.appendChild(strip);
+}
+function decorateMeters() {
+  decorateMeter('ic-smeter-fill', [[14, '1'], [41, '3'], [69, '5'], [96, '7'], [124, '9'],
+                                   [163, '+20'], [202, '+40'], [241, '+60dB']]);
+  decorateMeter('ic-po-fill',   [[0, '0'], [95, '25'], [143, '50'], [213, '100 W']]);
+  decorateMeter('ic-alc-fill',  [[0, '0'], [120, 'full']]);
+  decorateMeter('ic-swr-fill',  [[0, '1'], [48, '1.5'], [80, '2'], [120, '3'], [240, '\u221e']]);
+  decorateMeter('ic-comp-fill', [[0, '0'], [43, '5'], [87, '10'], [130, '15'], [167, '20 dB']]);
+  decorateMeter('ic-id-fill',   [[0, '0'], [48, '5'], [97, '10'], [146, '15'], [194, '20'], [241, '25 A']]);
+  decorateMeter('ic-vd-fill',   [[13, '10'], [89, '12'], [165, '14'], [241, '16 V']]);
 }
 
 // Adaptive status polling — fast while transmitting so the TX meters stay
@@ -807,8 +1061,9 @@ function pollStatus() {
     // those are gateway-side concepts and don't apply to a single-radio app.
     var civEl = document.getElementById('ic-civ-state');
     if (civEl) {
-      civEl.textContent = civ ? 'connected' : 'no serial';
-      civEl.className = 'ic-val ' + (civ ? 'ok' : 'err');
+      var alive = civ && s.radio_responding !== false;
+      civEl.textContent = !civ ? 'no serial' : alive ? 'connected' : 'radio not answering (off?)';
+      civEl.className = 'ic-val ' + (!civ ? 'err' : alive ? 'ok' : 'warn');
     }
     var audEl = document.getElementById('ic-audio-state');
     if (audEl) {
@@ -820,11 +1075,21 @@ function pollStatus() {
 
     // TX badge + PTT button
     var txOn = !!(s.transmitting || s.ptt_active);
+    // Follow the operator's finger: stale polls (sent before the key/unkey took
+    // effect) must not flip the lamp/button for a moment after a press or release.
+    if (window._pttHeld) txOn = true;
+    else if (performance.now() - (window._pttReleasedAt || -1e9) < 500) txOn = false;
     if (txOn !== _txActive) { _txActive = txOn; _schedulePoll(); }
     var badge = document.getElementById('ic-tx-badge');
     if (badge) badge.classList.toggle('on', txOn);
     var pttBtn = document.getElementById('ic-ptt-btn');
     if (pttBtn) pttBtn.classList.toggle('active', txOn);
+    // TX/RX lamp like the head unit's: dark = squelched, green = receiving, red = TX.
+    var lamp = document.getElementById('ic-trx-lamp');
+    if (lamp) {
+      lamp.classList.toggle('tx', txOn);
+      lamp.classList.toggle('rx', !txOn && s.squelch_open === true);
+    }
     var pwrLed = document.getElementById('ic-pwr-led');
     if (pwrLed) {
       pwrLed.classList.toggle('led-red', txOn);
@@ -855,7 +1120,9 @@ function pollStatus() {
     var smF = document.getElementById('ic-smeter-fill');
     if (smF) smF.style.width = smPct.toFixed(0) + '%';
     var smV = document.getElementById('ic-smeter-val');
-    if (smV) smV.textContent = smRaw;
+    if (smV) smV.textContent = sLabel(smRaw);
+    var smPk = updatePeak('ic-smeter-fill', smRaw);
+    if (smV && smPk !== null) smV.textContent = sLabel(smRaw) + '  pk ' + sLabel(smPk);
 
     // TX meters
     function _txMeter(fillId, valId, raw, text) {
@@ -868,10 +1135,19 @@ function pollStatus() {
     var poRaw  = (typeof s.po  === 'number') ? s.po  : 0;
     var alcRaw = (typeof s.alc === 'number') ? s.alc : 0;
     var swrRaw = (typeof s.swr === 'number') ? s.swr : 0;
-    _txMeter('ic-po-fill',  'ic-po-val',  poRaw,  Math.round(poRaw * 100 / 255) + '%');
-    _txMeter('ic-alc-fill', 'ic-alc-val', alcRaw, Math.round(alcRaw * 100 / 255) + '%');
+    updatePeak('ic-po-fill', poRaw);
+    _txMeter('ic-po-fill',  'ic-po-val',  poRaw,  Math.round(calInterp(IC_CAL.po, poRaw)) + ' W');
+    _txMeter('ic-alc-fill', 'ic-alc-val', alcRaw, Math.round(alcRaw * 100 / 120) + '%');  // 120 = full
     _txMeter('ic-swr-fill', 'ic-swr-val', swrRaw,
              txOn ? swrRatio(swrRaw).toFixed(1) + ':1' : '—');
+
+    // COMP / ID / Vd, calibrated with IC_CAL (Hamlib's IC-7100 tables).
+    var compRaw = (typeof s.comp === 'number') ? s.comp : 0;
+    var idRaw   = (typeof s.id_a === 'number') ? s.id_a : 0;
+    var vdRaw   = (typeof s.vd   === 'number') ? s.vd   : 0;
+    _txMeter('ic-comp-fill', 'ic-comp-val', compRaw, calInterp(IC_CAL.comp, compRaw).toFixed(0) + ' dB');
+    _txMeter('ic-id-fill',   'ic-id-val',   idRaw,   calInterp(IC_CAL.id, idRaw).toFixed(1) + ' A');
+    _txMeter('ic-vd-fill',   'ic-vd-val',   vdRaw,   vdRaw ? calInterp(IC_CAL.vd, vdRaw).toFixed(1) + ' V' : '\u2014');
 
     // CTCSS — only update if user isn't editing the dropdown
     var ctxEls = {
@@ -924,6 +1200,7 @@ function pollStatus() {
     // `rx_boost_pct` (legacy) or `vol` if the server exposes that name.
     if (_volKnob) _volKnob.set(typeof s.vol === 'number' ? s.vol : s.rx_boost_pct);
     if (_sqlKnob) _sqlKnob.set(s.squelch);
+    if (_rfKnob && typeof s.rf_gain === 'number') _rfKnob.set(s.rf_gain);
     if (_pwrKnob) _pwrKnob.set(s.rf_power);
     if (_micKnob) _micKnob.set(s.mic_gain);
     if (_afKnob && typeof s.af_level === 'number') _afKnob.set(s.af_level);
@@ -935,12 +1212,111 @@ function pollStatus() {
 
     // VFO / Memory state
     if (s.active_vfo === 'A' || s.active_vfo === 'B') _activeVfo = s.active_vfo;
-    setActiveBtn('ic-vfo-row', 'vfo', s.active_vfo);
     _memMode = !!s.memory_mode;
+    _memBank = s.memory_bank || null;
+    // Memory mode as far as we can tell: the panel set it, or the live
+    // frequency+mode matches a stored memory (the radio won't say).
+    var inMem = _memMode || !!s.memory_match;
+    _inMem = inMem;
+    // In memory mode no VFO is in use: don't leave VFO A/B lit.
+    // Only the panel's own memory mode unlights the VFOs; a mere frequency match with a stored memory is a guess
+    // (the radio does not report VFO vs MEM), so then the active VFO stays lit, dashed.
+    setActiveBtn('ic-vfo-row', 'vfo', _memMode ? null : s.active_vfo);
+    var vfoRow = document.getElementById('ic-vfo-row');
+    if (vfoRow) vfoRow.classList.toggle('dim', _memMode);
+    Array.prototype.forEach.call(document.querySelectorAll('#ic-vfo-row button[data-vfo]'), function (b) {
+      var guess = !_memMode && inMem && b.dataset.vfo === s.active_vfo;
+      b.classList.toggle('inferred', guess);
+      b.title = guess ? 'VFO ' + b.dataset.vfo + ' is the active VFO. The frequency also matches a stored memory, so the radio may be in memory mode (it does not report that).'
+                      : 'Select VFO ' + b.dataset.vfo;
+    });
+    // Big VFO | MEM selector next to the mode, like the control head.
+    var vmV = document.getElementById('ic-vm-vfo'), vmM = document.getElementById('ic-vm-mem');
+    if (vmV && vmM) {
+      var mmU = (s.memory_match && !s.memory_match.candidates) ? s.memory_match : null;
+      var chNum = mmU ? mmU.ch : s.memory_channel;
+      var chN = (typeof chNum === 'number') ? String(chNum).padStart(2, '0') : '--';
+      var bk = _memBank || (mmU ? mmU.bank : null);
+      vmV.textContent = 'VFO ' + (s.active_vfo || '');
+      vmM.textContent = 'MEM ' + (bk ? bk + '-' : '') + chN;
+      vmV.classList.toggle('active', !inMem);
+      vmM.classList.toggle('active', inMem);
+    }
+    // The radio can't report its memory/bank, so this is inferred by matching
+    // the live frequency+mode against a scan of all memories (server side).
+    var mm = s.memory_match || null;
+    var nameEl = document.getElementById('ic-mem-name');
+    if (nameEl) {
+      nameEl.textContent = s.memory_empty ? '(empty)' : (mm && !mm.candidates) ? mm.name : '';  // blank if ambiguous
+      nameEl.title = !mm ? '' : mm.candidates ?
+        ('Same frequency and mode as:\n' + mm.candidates.join('\n')) :
+        ('Matches memory ' + mm.bank + '-' + mm.ch +
+         (mm.others ? ' (and ' + mm.others + ' other' + (mm.others > 1 ? 's' : '') + ')' : '') +
+         ' by frequency and mode');
+    }
+    var shownBank = _memBank || (mm ? mm.bank : null);  // null when ambiguous
+    document.querySelectorAll('#ic-bank-row [data-bank]').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.bank === shownBank);
+      b.classList.toggle('inferred', !_memBank && !!mm && !!mm.bank && b.dataset.bank === mm.bank);
+    });
+    // Tone indicator like the head unit: TSQL (16 43), TONE (16 42), DTCS, or blank.
+    var toneEl = document.getElementById('ic-tone-ind');
+    if (toneEl) {
+      var tn = s.tsql_on ? 'TSQL' : s.tone_on ? 'TONE' : s.dtcs_on ? 'DTCS' : '';
+      toneEl.textContent = tn;
+      toneEl.title = tn && tn !== 'DTCS' && s.ctcss_tx_hz ? s.ctcss_tx_hz.toFixed(1) + ' Hz' : '';
+    }
+    // Head-unit style annunciator line (P.AMP, ATT, AGC-x, NB, NR, SPLIT, RIT, DATA).
+    var stEl = document.getElementById('ic-lcd-status');
+    if (stEl) {
+      var an = [];
+      if (s.preamp) an.push(s.preamp === 2 ? 'P.AMP2' : 'P.AMP');
+      if (s.atten) an.push('ATT');
+      an.push('AGC-' + ({fast: 'F', mid: 'M', slow: 'S'}[s.agc] || '?'));
+      if (s.nb_on) an.push('NB');
+      if (s.nr_on) an.push('NR');
+      if (s.comp_on) an.push('COMP');
+      if (s.split) an.push('SPLIT');
+      if (s.duplex) an.push('DUP' + s.duplex);
+      if (s.rit_on) an.push('RIT');
+      if (s.xit_on) an.push('XIT');
+      if (s.data_mode) an.push('DATA');
+      stEl.innerHTML = an.map(function (t) { return '<span>' + t + '</span>'; }).join('');
+    }
+    // MEMO / bank+channel block. The radio can't report VFO-vs-memory mode or
+    // the memory number, so: unique frequency match = MEMO (inferred); several
+    // matches = MEMO? with no number; otherwise whatever the panel last set.
+    var mCap = document.getElementById('ic-memo-cap'), mId = document.getElementById('ic-memo-id');
+    if (mCap && mId) {
+      var mx = s.memory_match;
+      if (s.memory_empty) {
+        mCap.textContent = 'EMPTY';
+        mId.textContent = (_memBank || '') + String(s.memory_channel || 0).padStart(2, '0');
+      } else if (mx && !mx.candidates) {
+        mCap.textContent = 'MEMO';
+        mId.textContent = mx.bank + String(mx.ch).padStart(2, '0');
+      } else if (mx) {
+        mCap.textContent = 'MEMO?';
+        mId.textContent = '---';
+      } else if (_memMode) {
+        mCap.textContent = 'MEMO';
+        mId.textContent = (_memBank || '') + String(s.memory_channel || 0).padStart(2, '0');
+      } else {
+        mCap.textContent = 'VFO';
+        mId.textContent = s.active_vfo || '';
+      }
+      document.getElementById('ic-memo').title = (mx ?
+        'Inferred by matching the frequency and mode against the radio\u2019s memories. ' :
+        'From the panel; the radio does not report this. ') +
+        'Click to switch to ' + (_inMem ? 'VFO' : 'memory') + '.';
+    }
+    var bankSt = document.getElementById('ic-bank-state');
+    if (bankSt) bankSt.textContent = _memBank ? '' :
+      (mm && mm.bank ? 'inferred from frequency' : 'not reported by the radio: pick a bank');
     var memBtn = document.getElementById('ic-mem-toggle');
     if (memBtn) memBtn.classList.toggle('active', _memMode);
     var memCh = document.getElementById('ic-mem-ch');
-    if (memCh && document.activeElement !== memCh && typeof s.memory_channel === 'number') {
+    if (memCh && document.activeElement !== memCh && Date.now() - _memChAt > 3000 && typeof s.memory_channel === 'number') {
       memCh.value = s.memory_channel;
     }
     var vfoPill = document.getElementById('ic-vfo-pill');
@@ -970,15 +1346,17 @@ function pollStatus() {
 function icInit() {
   buildBandRow();
   buildModeRow();
+  decorateMeters();
+  decoratePeakControls();
   buildStepRow();
   buildDtcsCodes();
   buildCtcssTones();
   initFreqDisplay();
-  initSwcControls();
   initTypedFreq();
   initRitDisplay();
   initTuningKnobs();
   initPotKnobs();
+  initSwcControls();
   _renderFreq();
   _renderRit();
   pollStatus();

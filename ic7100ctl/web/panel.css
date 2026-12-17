@@ -479,3 +479,184 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--t-accent); }
 }
 .ic-foot a { color: var(--t-text-dim); }
 .ic-foot a:hover { color: var(--t-accent); }
+
+/* Hold-to-talk PTT: big, unmistakable, red while keyed. */
+.ptt-btn {
+  min-width: 7.5em; min-height: 4.5em;
+  font-weight: 700; letter-spacing: 0.08em; line-height: 1.3;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  border-color: var(--t-border-hi);
+}
+.rb.ptt-btn.active {
+  background: #c62828; border-color: #ff5252; color: #fff;
+  box-shadow: 0 0 14px rgba(255, 82, 82, 0.6);
+}
+
+/* Mode readout: big, next to the frequency, like the radio's control head. */
+.ic-mode-big {
+  font-family: var(--f-mono);
+  font-size: 2.2em; font-weight: 700; line-height: 1;
+  letter-spacing: 0.04em; color: var(--t-text);
+}
+/* Highlight for standalone toggle buttons such as MEM. */
+.rb.active { background: var(--t-accent); border-color: var(--t-accent); color: #04222a; }
+
+/* VFO | MEM segmented selector: exactly one side lit. */
+.ic-seg { display: flex; }
+.ic-seg .rb { font-family: var(--f-mono); font-size: 1.05em; font-weight: 700;
+  padding: var(--s-1) var(--s-4); min-width: 6.5em; border-radius: 0; }
+.ic-seg .rb:first-child { border-radius: var(--r-md) 0 0 var(--r-md); }
+.ic-seg .rb:last-child  { border-radius: 0 var(--r-md) var(--r-md) 0; border-left: 0; }
+#ic-vfo-row.dim button { opacity: 0.45; }
+
+/* Memory label under the mode, like the control head's channel name. */
+.ic-mem-name { font-family: var(--f-mono); font-size: 1.1em; color: var(--t-accent); padding-left: var(--s-3);
+  min-height: 1.3em; letter-spacing: 0.04em; white-space: nowrap; }
+/* Bank lit by inference (not set from the panel): dashed outline. */
+.ic-btn-row button.inferred { border-style: dashed; }
+
+/* Tone indicator above the frequency (TSQL / TONE / DTCS, blank if none). */
+.ic-freq-wrap { display: flex; flex-direction: column; }
+.ic-tone-ind { font-family: var(--f-mono); font-weight: 700; letter-spacing: 0.08em;
+  color: var(--t-accent); min-height: 1.3em; padding-left: var(--s-3); }
+
+/* TX/RX lamp: dark when squelched, green receiving, red transmitting. */
+.trx-lamp { display: inline-block; width: 1.4em; height: 1.4em; border-radius: 50%;
+  background: #1b1f23; border: 2px solid var(--t-border-hi); align-self: center; }
+.trx-lamp.rx { background: #2ecc71; border-color: #2ecc71; box-shadow: 0 0 10px rgba(46, 204, 113, 0.7); }
+.trx-lamp.tx { background: #ff3b30; border-color: #ff3b30; box-shadow: 0 0 12px rgba(255, 59, 48, 0.8); }
+
+/* TX / RX legend above the lamp: dimmed ink, like paint on the panel rather than light. */
+.trx-legend { display: flex; justify-content: center; gap: 1.1em; font-size: 0.75em;
+  font-weight: 700; letter-spacing: 0.12em; line-height: 1; }
+.trx-legend .tx { color: #9b4a45; }
+.trx-legend .rx { color: #4d8a65; }
+
+.ic-txm-fill.vd { background: linear-gradient(90deg,
+    var(--t-err) 0 15%, var(--t-warn) 25%, var(--t-ok) 45% 100%); }
+
+/* ── Head-unit layout ─────────────────────────────────────────────────── */
+.h1-link { font-size: var(--f-xs); margin-left: var(--s-3); color: var(--t-text-dim); }
+.lcd { display: grid; grid-template-columns: 1fr 11em; gap: var(--s-3) var(--s-5);
+  background: var(--t-bg); border: 1px solid var(--t-border-hi); border-radius: var(--r-md);
+  padding: var(--s-3) var(--s-4); margin-bottom: var(--s-3); }
+.lcd-main { min-width: 0; }
+.lcd-top { display: flex; align-items: flex-end; gap: var(--s-4); margin-bottom: var(--s-1); }
+.lcd-box { border: 2px solid var(--t-text-dim); border-radius: var(--r-md);
+  padding: 1px var(--s-3); font-family: var(--f-mono); font-weight: 700; }
+.lcd-box .ic-mode-big { font-size: 1.5em; letter-spacing: 0.06em; }
+.lcd-fil { font-size: 1.1em; letter-spacing: 0.06em; }
+.lcd-tone { padding-left: 0; font-size: 1.1em; }
+.lcd-status { display: flex; gap: var(--s-4); flex-wrap: wrap; margin: var(--s-1) 0 var(--s-3);
+  font-family: var(--f-mono); color: var(--t-text-dim); letter-spacing: 0.06em; min-height: 1.4em; }
+.lcd-side { display: flex; flex-direction: column; justify-content: space-between;
+  align-items: flex-end; gap: var(--s-3); }
+.lcd-memo { text-align: right; font-family: var(--f-mono); }
+.lcd-memo-cap { color: var(--t-text-dim); letter-spacing: 0.1em; }
+.lcd-memo-id { font-size: 2.6em; font-weight: 700; line-height: 1; color: var(--t-accent); }
+.lcd-ptt { display: flex; align-items: center; gap: var(--s-3); }
+@media (max-width: 720px) {
+  .lcd { grid-template-columns: 1fr; }
+  .lcd-side { flex-direction: row; align-items: center; justify-content: space-between; }
+}
+
+/* Knobs sit to the right of the LCD block (head-unit layout). */
+.lcd-wrap { display: flex; gap: var(--s-4); align-items: stretch; margin-bottom: var(--s-3); }
+.lcd-wrap .lcd { flex: 1; margin-bottom: 0; min-width: 0; }
+.lcd-knobs { display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: var(--s-3); padding: 0 var(--s-2); }
+/* (narrow-window rules for .lcd-wrap live in the head-unit layout v2 block below) */
+
+.lcd-memo { cursor: pointer; user-select: none; -webkit-user-select: none; }
+.lcd-memo:hover .lcd-memo-id { filter: brightness(1.25); }
+
+/* Tappable mode / filter boxes and their pick menu. */
+.lcd-tap { cursor: pointer; user-select: none; -webkit-user-select: none; }
+.lcd-tap:hover { border-color: var(--t-accent); }
+.lcd-menu { position: absolute; z-index: 50; display: flex; flex-wrap: wrap; gap: var(--s-1);
+  max-width: 20em; padding: var(--s-2); background: var(--t-panel);
+  border: 1px solid var(--t-border-hi); border-radius: var(--r-md);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5); }
+.lcd-menu .rb.active { background: var(--t-accent); border-color: var(--t-accent); color: #04222a; }
+
+.lcd-chstep { display: flex; gap: var(--s-2); justify-content: flex-end; }
+
+/* Tick labels under the meter bars. */
+.ic-meter { flex: 1; min-width: 200px; }
+.ic-meter .ic-smeter-wrap { min-width: 0; width: 100%; }
+.ic-scale { position: relative; height: 1.15em; margin-top: 2px; font-family: var(--f-mono);
+  font-size: var(--f-xs); color: var(--t-text-dim); }
+.ic-scale span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+
+/* Keep the channel-step buttons right under the MEMO block; PTT stays at the bottom. */
+.lcd-side { justify-content: flex-start; }
+.lcd-ptt { margin-top: auto; }
+
+/* Peak-hold marker on S-meter / Po bars. */
+.ic-peak { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px;
+  background: var(--t-text); box-shadow: 0 0 4px var(--t-text); pointer-events: none; display: none; }
+
+/* Meter rows: fixed readout width (by id, no :has() needed), never wrapping, so
+   a changing readout (e.g. the S-meter's "pk" text) can't resize the bar or
+   slide its tick labels. Label widths are set in JS (decorateMeter). */
+#ic-smeter-val, #ic-po-val, #ic-alc-val, #ic-swr-val, #ic-comp-val, #ic-id-val, #ic-vd-val {
+  flex: none; width: 11em; min-width: 11em !important; text-align: right; white-space: nowrap; }
+
+/* ── Head-unit layout v2 ──────────────────────────────────────────────────
+   Left: AF (volume) and SQL knobs, then the PTT button with the TX/RX lamp.
+   Centre: the display. Right: the large VFO knob. The MEMO block sits at the
+   top right of the display, above the meter readouts. */
+.lcd-wrap { align-items: center; }
+.lcd-left { display: flex; flex-direction: column; align-items: center; gap: var(--s-4);
+  flex: none; width: 9em; }
+.lcd-wrap .lcd { display: block; flex: 1; min-width: 0; margin-bottom: 0; position: relative; }
+.lcd-main { position: relative; }
+.lcd-memo-box { position: absolute; top: 0; right: 0; width: 11em;
+  display: flex; flex-direction: column; align-items: flex-end; gap: var(--s-2); }
+.lcd-memo-box .lcd-memo { text-align: right; }
+.lcd-knobs { flex: none; display: flex; align-items: center; justify-content: center; }
+.lcd-knobs .knob-wrap .knob-dial { --knob-size: 230px; }
+.lcd-ptt { width: 100%; }
+.rb.ptt-btn { display: flex; flex-direction: column; align-items: center; gap: var(--s-2);
+  width: 100%; min-width: 0; min-height: 0; padding: var(--s-3) var(--s-2); }
+.ptt-btn .trx-lamp { width: 2.6em; height: 2.6em; }
+.ptt-btn .ptt-text { letter-spacing: 0.08em; line-height: 1.3; font-weight: 700; }
+.rb.ptt-btn.active { background: #2a1214; border-color: #ff5252; color: #fff;
+  box-shadow: 0 0 14px rgba(255, 82, 82, 0.6); }
+.lcd .ic-row { margin-bottom: 2px; }
+@media (max-width: 1000px) {
+  #ic-nr-top { display: none; }          /* the phone strip has its own NR */
+  .lcd-wrap { flex-wrap: wrap; justify-content: center; }
+  .lcd-wrap .lcd { order: -1; flex-basis: 100%; }
+  .lcd-left { flex-direction: row; width: auto; }
+  .lcd-ptt { width: auto; }
+  .lcd-memo-box { position: static; width: auto; align-items: flex-start; margin-top: var(--s-2); }
+  .lcd-knobs .knob-wrap .knob-dial { --knob-size: 180px; }
+}
+
+/* Phones: let the meter bars shrink, narrow the labels/readouts, never wrap a meter row. */
+.lcd .ic-row { flex-wrap: nowrap; }
+@media (max-width: 600px) {
+  .lcd .ic-row > .ic-label { min-width: 3.4em !important; font-size: var(--f-xs); }
+  #ic-smeter-val, #ic-po-val, #ic-alc-val, #ic-swr-val, #ic-comp-val, #ic-id-val, #ic-vd-val {
+    width: 7.5em; min-width: 7.5em !important; font-size: var(--f-xs); }
+  .lcd .ic-meter { min-width: 0; }
+  .lcd { padding: var(--s-3) var(--s-2); }
+}
+
+.ptt-sub { display: block; font-size: var(--f-xs); font-weight: 400; letter-spacing: 0.06em; color: var(--t-text-dim); }
+@media (hover: none) { .ptt-sub { display: none; } }   /* touch screens: no keyboard */
+
+/* Left column holds four controls: keep it about as tall as the display. */
+.lcd-left { gap: var(--s-2); }
+.lcd-left .knob-wrap.md .knob-dial { --knob-size: 70px; }
+.lcd-left .knob-cap { font-size: var(--f-xs); }
+.lcd-left .rb.ptt-btn { padding: var(--s-2); }
+.lcd-left .ptt-btn .trx-lamp { width: 2.2em; height: 2.2em; }
+
+/* Right column: frequency entry, the big VFO knob, then the small RIT knob. */
+.lcd-knobs { flex-direction: column; gap: var(--s-2); }
+.lcd-enter { margin: 0 0 var(--s-1); justify-content: center; flex-wrap: nowrap; }
+.lcd-knobs .knob-wrap.sm .knob-dial { --knob-size: 84px; }   /* RIT stays small under the big VFO knob */
+@media (max-width: 1000px) { .lcd-knobs .knob-wrap.sm .knob-dial { --knob-size: 84px; } }
