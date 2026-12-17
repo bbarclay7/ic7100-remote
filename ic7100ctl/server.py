@@ -128,6 +128,8 @@ class RadioServer:
         self._poll_thread = threading.Thread(
             target=self._poll_loop, name='ic7100-poll', daemon=True)
         self._poll_thread.start()
+        if self._connected:
+            self.rescan_memories()
         threading.Thread(target=self._ptt_watchdog, name='ic7100-ptt-wd',
                          daemon=True).start()
 
@@ -135,6 +137,51 @@ class RadioServer:
         self._httpd = ThreadingHTTPServer((self.host, self.port), handler)
         print(f"[RadioServer] Listening on http://{self.host}:{self.port}",
               flush=True)
+
+    def _memory_empty(self):
+        """True when the panel selected a memory slot that holds nothing (per the last scan).
+        Then the radio's frequency/mode are stale, so the match must not be trusted either."""
+        r = self.radio
+        idx = getattr(r, 'memory_index', None)
+        b, c = getattr(r, 'memory_bank', None), getattr(r, 'memory_channel', None)
+        return bool(idx and getattr(r, 'memory_mode', False) and b and c and c < 100
+                    and (b, c) not in idx)
+
+    def _memory_match(self):
+        """Best guess at the active memory, from the scan (see
+        IC7100.identify_memory). Prefers the bank last picked on the panel."""
+        r = self.radio
+        if self._memory_empty():
+            return None
+        try:
+            m = r.identify_memory()
+        except Exception:
+            return None
+        if not m:
+            return None
+        want = getattr(r, 'memory_bank', None)
+        cands = [x for x in m if x[0] == want] if len(m) > 1 else m
+        cands = cands or m
+        if len(cands) == 1:
+            b, c, e = cands[0]
+            return {'bank': 'ABCDE'[b - 1], 'ch': c, 'name': e['name'],
+                    'others': len(m) - 1}
+        # Several memories share this frequency+mode: don't guess.
+        return {'bank': None, 'ch': None, 'name': f'{len(cands)} matches',
+                'others': 0,
+                'candidates': [f"{'ABCDE'[b - 1]}-{c} {e['name']}"
+                               for b, c, e in cands]}
+
+    def rescan_memories(self) -> None:
+        """Refresh the memory-name cache in the background."""
+        r = self.radio
+        if not hasattr(r, 'scan_memories'):
+            return
+        t = getattr(r, 't', None)
+        threading.Thread(
+            target=r.scan_memories, name='ic7100-memscan', daemon=True,
+            kwargs={'yield_to': getattr(t, 'user_cmd_pending', None),
+                    'stop': self._poll_stop}).start()
 
     def _ptt_watchdog(self) -> None:
         """Unkey when a PTT deadline has passed, and keep trying until the
@@ -282,6 +329,15 @@ class RadioServer:
                 except Exception as e:
                     print(f"[RadioServer] poll_fast error: {e}", flush=True)
 
+                # CTCSS is part of the slow settings group; re-read it as soon as the channel changes.
+                fm = (getattr(self.radio, 'freq_hz', None), getattr(self.radio, 'mode', None))
+                if fm != getattr(self, '_last_fm', None):
+                    self._last_fm = fm
+                    try:
+                        self.radio.get_ctcss()
+                    except Exception:
+                        pass
+
                 # Settings cycle every Nth tick.
                 if self.settings_every > 0 and (tick % self.settings_every) == 0:
                     try:
@@ -312,6 +368,9 @@ class RadioServer:
         that file. Gateway-specific fields (endpoint_name, tx_allow_*,
         rx_boost_pct, audio_rx, input_active) are emitted with safe
         defaults so the UI degrades cleanly."""
+        if getattr(self.radio, '_memory_stale', False):
+            self.radio._memory_stale = False
+            self.rescan_memories()
         r = self.radio
         connected = bool(getattr(r, 'connected', False))
         freq_hz = int(getattr(r, 'freq_hz', 0) or 0)
@@ -344,6 +403,9 @@ class RadioServer:
             'po':                _tx_only(r, 'po'),
             'swr':               _tx_only(r, 'swr'),
             'alc':               _tx_only(r, 'alc'),
+            'comp':              _tx_only(r, 'comp'),
+            'id_a':              _tx_only(r, 'idrain'),
+            'vd':                int(getattr(r, 'vd', 0) or 0),  # live in RX too
             # CTCSS / DTCS
             'ctcss_tx_hz':       float(getattr(r, 'ctcss_tx_hz', 0.0) or 0.0),
             'ctcss_rx_hz':       float(getattr(r, 'ctcss_rx_hz', 0.0) or 0.0),
@@ -369,14 +431,22 @@ class RadioServer:
             'atten':             bool(getattr(r, 'atten', False)),
             'if_shift':          int(getattr(r, 'if_shift', 50) or 50),
             'squelch':           int(getattr(r, 'squelch', 0) or 0),
+            'rf_gain':           int(getattr(r, 'rf_gain', 100)),
             'rf_power':          int(getattr(r, 'rf_power', 0) or 0),
             'mic_gain':          int(getattr(r, 'mic_gain', 50) or 50),
             'af_level':          int(getattr(r, 'af_level', 50) or 50),
             'data_mode':         bool(getattr(r, 'data_mode', False)),
+            'duplex':            getattr(r, 'duplex', ''),
             # VFO / memory
             'active_vfo':        getattr(r, 'active_vfo', 'A'),
             'memory_mode':       bool(getattr(r, 'memory_mode', False)),
             'memory_channel':    int(getattr(r, 'memory_channel', 1) or 1),
+            'memory_match':      self._memory_match(),
+            'memory_empty':      self._memory_empty(),
+            # Letter, or None until a bank is selected from the panel (CI-V has
+            # no way to ask the radio which bank is active).
+            'memory_bank':       ('ABCDE'[r.memory_bank - 1]
+                                  if getattr(r, 'memory_bank', None) else None),
             # Gateway-only fields the standalone server doesn't track —
             # safe defaults so the UI's interlock dots/sliders render.
             'tx_allow_hf':       True,
@@ -586,12 +656,70 @@ def _cmd_memory_mode(r, p):
     return _ok({'memory_mode': on}) if ok else _fail('memory_mode NG')
 
 
+def _refresh_tone(r):
+    """Re-read CTCSS after a memory change: the slow poll would take up to 10 s, and neighbouring
+    memories often share a frequency and differ only in tone."""
+    try:
+        r.get_ctcss()
+    except Exception:
+        pass
+
+
 def _cmd_memory_select(r, p):
     ch = p.get('channel', p.get('ch'))
     if ch is None:
         return _fail('memory_select: channel required')
     ok = r.memory_select(int(ch))
+    _refresh_tone(r)
     return _ok({'memory_channel': int(ch)}) if ok else _fail('memory_select NG')
+
+
+def _cmd_memory_bank(r, p):
+    b = p.get('bank')
+    if isinstance(b, str) and len(b) == 1 and b.upper() in 'ABCDE':
+        idx = 'ABCDE'.index(b.upper()) + 1  # radio banks are 1-based
+    else:
+        return _fail('memory_bank: bank must be A..E')
+    return _ok({'memory_bank': b.upper()}) if r.memory_bank_select(idx) else _fail('memory_bank NG')
+
+
+def _cmd_memory_step(r, p):
+    try:
+        n = int(p.get('n', 1))
+    except (TypeError, ValueError):
+        return _fail('memory_step: n must be an integer')
+    res = r.memory_step(n)
+    if res is None:
+        return _fail('memory_step: pick a bank first (or the memory list is still loading)')
+    _refresh_tone(r)
+    return _ok({'bank': 'ABCDE'[res[0] - 1], 'ch': res[1]})
+
+
+def _cmd_memory_list(r, p):
+    """Programmed memory channels from the last scan, for the phone channel table.
+    Scan edges and CALL (channels 100-109) are left out, as memory_step does."""
+    idx = getattr(r, 'memory_index', None) or {}
+    rows = [{'bank': 'ABCDE'[b - 1], 'ch': c, 'name': e.get('name', ''),
+             'freq_hz': e.get('freq_hz'), 'mode': e.get('mode')}
+            for (b, c), e in sorted(idx.items()) if 1 <= b <= 5 and c < 100 and e]
+    return _ok({'channels': rows, 'scanned': bool(idx)})
+
+
+def _cmd_memory_pick(r, p):
+    """Select bank and channel in one request (the channel table)."""
+    b, ch = p.get('bank'), p.get('ch', p.get('channel'))
+    if not (isinstance(b, str) and len(b) == 1 and b.upper() in 'ABCDE'):
+        return _fail('memory_pick: bank must be A..E')
+    try:
+        ch = int(ch)
+    except (TypeError, ValueError):
+        return _fail('memory_pick: channel required')
+    if not r.memory_bank_select('ABCDE'.index(b.upper()) + 1):
+        return _fail('memory_pick: bank NG')
+    if not r.memory_select(ch):
+        return _fail('memory_pick: channel NG')
+    _refresh_tone(r)
+    return _ok({'bank': b.upper(), 'ch': ch})
 
 
 def _cmd_call_channel(r, p):
@@ -600,15 +728,21 @@ def _cmd_call_channel(r, p):
 
 
 def _cmd_memory_to_vfo(r, p):
-    return _ok() if r.memory_to_vfo() else _fail('memory_to_vfo NG')
+    ok = r.memory_to_vfo()
+    _refresh_tone(r)
+    return _ok() if ok else _fail('memory_to_vfo NG')
 
 
 def _cmd_memory_write(r, p):
-    return _ok() if r.memory_write() else _fail('memory_write NG')
+    ok = r.memory_write()
+    r._memory_stale = True  # rescan so cached names/frequencies are current
+    return _ok() if ok else _fail('memory_write NG')
 
 
 def _cmd_memory_clear(r, p):
-    return _ok() if r.memory_clear() else _fail('memory_clear NG')
+    ok = r.memory_clear()
+    r._memory_stale = True
+    return _ok() if ok else _fail('memory_clear NG')
 
 
 def _do_level(r, p, setter_name: str,
@@ -637,6 +771,7 @@ def _cmd_af_level(r, p): return _do_level(r, p, 'set_af_level')
 def _cmd_mic_gain(r, p): return _do_level(r, p, 'set_mic_gain')
 def _cmd_rf_power(r, p): return _do_level(r, p, 'set_rf_power')
 def _cmd_squelch(r, p):  return _do_level(r, p, 'set_squelch')
+def _cmd_rf_gain(r, p):  return _do_level(r, p, 'set_rf_gain')
 def _cmd_nb_level(r, p): return _do_level(r, p, 'set_nb_level')
 def _cmd_nr_level(r, p): return _do_level(r, p, 'set_nr_level')
 def _cmd_if_shift(r, p): return _do_level(r, p, 'set_if_shift',
@@ -855,6 +990,10 @@ _DISPATCH: dict = {
     'vfo_swap':       _cmd_vfo_swap,
     'vfo_equalize':   _cmd_vfo_equalize,
     'memory_mode':    _cmd_memory_mode,
+    'memory_bank':    _cmd_memory_bank,
+    'memory_step':    _cmd_memory_step,
+    'memory_list':    _cmd_memory_list,
+    'memory_pick':    _cmd_memory_pick,
     'memory_select':  _cmd_memory_select,
     'call_channel':   _cmd_call_channel,
     'memory_to_vfo':  _cmd_memory_to_vfo,
@@ -863,6 +1002,7 @@ _DISPATCH: dict = {
     'af_level':       _cmd_af_level,
     'mic_gain':       _cmd_mic_gain,
     'rf_power':       _cmd_rf_power,
+    'rf_gain':        _cmd_rf_gain,
     'power':          _cmd_power,
     'squelch':        _cmd_squelch,
     'data_mode':      _cmd_data_mode,

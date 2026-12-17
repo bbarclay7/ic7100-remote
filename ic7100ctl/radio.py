@@ -16,6 +16,7 @@ non-obvious parts that justify a dedicated library:
 
 from __future__ import annotations
 
+import bisect
 import json
 import os
 import subprocess
@@ -198,6 +199,7 @@ class IC7100:
         self.transmitting: bool = False
         self.smeter: int = 0
         self.squelch_open: bool = True
+        self.rf_gain: int = 100            # CI-V 14 02, 0-100 %
 
         # Tone-squelch state
         self.ctcss_tx_hz: float = 88.5
@@ -230,6 +232,11 @@ class IC7100:
         self.po: int = 0
         self.swr: int = 0
         self.alc: int = 0
+        # Probed on a real IC-7100: 15 14 COMP, 15 15 Vd, 15 16 Id, 0..255.
+        self.comp: int = 0
+        self.vd: int = 0
+        self.idrain: int = 0
+        self.duplex: str = ''           # '', '-' or '+' (CI-V 0F)
         # Optional hooks, called when a transmit starts / ends (the server logs a
         # one-line summary from these). on_tx_end gets a dict, see _finish_tx().
         self.on_tx_start = None
@@ -399,7 +406,7 @@ class IC7100:
                 self._fire(self.on_tx_start, None)
             else:
                 self._finish_tx()
-            self.po = self.swr = self.alc = 0
+            self.po = self.swr = self.alc = self.comp = self.idrain = 0
         self.transmitting = on
 
     def _note_tx_peaks(self) -> None:
@@ -463,6 +470,24 @@ class IC7100:
         v = self._read_meter(0x13)
         if v is not None:
             self.alc = v
+        return v
+
+    def get_comp(self) -> Optional[int]:
+        v = self._read_meter(0x14)
+        if v is not None:
+            self.comp = v
+        return v
+
+    def get_vd(self) -> Optional[int]:
+        v = self._read_meter(0x15)
+        if v is not None:
+            self.vd = v
+        return v
+
+    def get_id(self) -> Optional[int]:
+        v = self._read_meter(0x16)
+        if v is not None:
+            self.idrain = v
         return v
 
     # Squelch condition — 0x15 0x01 (0=closed/muted, 1=open/audio passing).
@@ -579,11 +604,13 @@ class IC7100:
 
     # -- Split / RIT / XIT --
 
-    # Split VFO — 0x0F (0x00=simplex, 0x01=split).
+    # Split / duplex — 0x0F (0x00 split off, 0x01 split on, 0x10 simplex, 0x11 DUP-, 0x12 DUP+).
     def get_split(self) -> Optional[bool]:
         resp = self._txn(0x0f)
         if resp and len(resp) >= 2 and resp[0] == 0x0f:
-            self.split = bool(resp[1])
+            # One byte carries both split (00 off, 01 on) and duplex (10 simplex, 11 DUP-, 12 DUP+).
+            self.duplex = {0x11: '-', 0x12: '+'}.get(resp[1], '')
+            self.split = resp[1] == 0x01
             return self.split
         return None
 
@@ -791,6 +818,19 @@ class IC7100:
 
     # AF (volume / AF GAIN knob) — 0x14 0x01. Drives the physical speaker
     # volume; independent of any host-side gain.
+    # RF gain — 0x14 0x02 (separate from squelch, 0x14 0x03).
+    def get_rf_gain(self) -> Optional[int]:
+        v = self._read_level_pct(0x02)
+        if v is not None:
+            self.rf_gain = v
+        return v
+
+    def set_rf_gain(self, pct: int) -> bool:
+        if self._set_level_pct(0x02, pct):
+            self.rf_gain = max(0, min(100, int(pct)))
+            return True
+        return False
+
     def get_af_level(self) -> Optional[int]:
         v = self._read_level_pct(0x01)
         if v is not None:
@@ -896,6 +936,18 @@ class IC7100:
             return True
         return False
 
+    def memory_bank_select(self, bank: int) -> bool:
+        """Select memory bank 1..5 (A..E). CI-V 0x08 0xA0 [2-byte BCD bank],
+        as in Hamlib's icom_set_bank. Verified on a real IC-7100: the radio
+        numbers banks from 1 (sending 4 lands on D). Only changes which bank
+        is active; stored channels are untouched."""
+        if not 1 <= int(bank) <= 5:
+            return False
+        if self._set_ok(0x08, 0xA0, data=_ch_to_bcd(int(bank))):
+            self.memory_bank = int(bank)
+            return True
+        return False
+
     def select_call_channel(self, which: str = '') -> bool:
         """Select a CALL channel by name (144-C1/144-C2/430-C1/430-C2).
 
@@ -948,6 +1000,117 @@ class IC7100:
             return resp[4:]
         return None
 
+    # -- Memory contents (names, for the "what channel is this" label) --
+
+    MEM_BANKS = 5
+    MEM_CHANNELS = 109   # 1-99, 100-105 scan edges, 106-109 call channels
+
+    def memory_read_entry(self, bank: int, ch: int) -> Optional[dict]:
+        """Read one memory channel: CI-V 0x1A 0x00 [bank BCD1] [ch BCD2].
+
+        Returns {} for an empty slot (the radio answers a short frame ending
+        0xFF), None on timeout, else {'freq_hz', 'mode', 'name'}. Layout of
+        the 114-byte reply (after 1A 00): bytes 4-8 frequency, byte 9 mode,
+        bytes 98-113 the 16-char name. Verified against a real IC-7100.
+        """
+        data = bytes([((bank // 10) << 4) | (bank % 10)]) + _ch_to_bcd(ch)
+        resp = self._txn(0x1a, subcmd=0x00, data=data)
+        if not resp or resp[0] != 0x1a:
+            return None
+        p = resp[2:]
+        if len(p) < 114:
+            return {}
+        return {
+            'freq_hz': bcd_to_freq(p[4:9]),
+            'mode': MODES.get(p[9], f'?{p[9]:02x}'),
+            'name': p[98:114].decode('ascii', 'replace').strip(),
+            # low nibble of byte 12: 0 off, 1 TONE, 2 TSQL (E-12 vs E-25)
+            'tone': p[12] & 0x0f,
+        }
+
+    def scan_memories(self, yield_to=None, stop=None) -> None:
+        """Read every memory channel into self.memory_index {(bank, ch): entry}.
+        Reads are read-only. Between reads it waits while `yield_to` (the
+        transport's user_cmd_pending event) or self.transmitting is set so
+        it never delays a user command or a TX meter loop."""
+        idx = {}
+        t0 = time.monotonic()
+        for bank in range(1, self.MEM_BANKS + 1):
+            for ch in range(1, self.MEM_CHANNELS + 1):
+                while ((yield_to is not None and yield_to.is_set())
+                       or self.transmitting):
+                    if stop is not None and stop.is_set():
+                        return
+                    time.sleep(0.05)
+                if stop is not None and stop.is_set():
+                    return
+                e = self.memory_read_entry(bank, ch)
+                if e:
+                    idx[(bank, ch)] = e
+        self.memory_index = idx
+        print(f"[memscan] {len(idx)} programmed memories in "
+              f"{time.monotonic() - t0:.1f}s", flush=True)
+
+    def memory_step(self, n: int) -> Optional[tuple]:
+        """Step n (+/-) programmed memory channels within the current bank,
+        wrapping, skipping empty slots and 100-109 (scan edges / call).
+
+        The bank comes from the frequency match when every candidate is in one
+        bank, else from the last bank picked on the panel. Returns
+        (bank 1..5, channel) or None if there's no bank or no scan yet.
+        Selecting a bank/channel changes only what's active; nothing is stored.
+        """
+        idx = getattr(self, 'memory_index', None) or {}
+        if not idx or not n:
+            return None
+        cands = self.identify_memory()
+        banks = {b for b, _, _ in cands}
+        if len(banks) == 1:
+            bank = next(iter(banks))
+            cur = cands[0][1] if len(cands) == 1 else None
+        else:
+            bank, cur = getattr(self, 'memory_bank', None), None
+        if bank is None:
+            return None
+        chans = sorted(c for (b, c) in idx if b == bank and c < 100)
+        if not chans:
+            return None
+        if cur is None and bank == getattr(self, 'memory_bank', None):
+            cur = getattr(self, 'memory_channel', None)
+        if cur in chans:
+            i = chans.index(cur)
+        else:  # not on a programmed channel: step from where it would sit
+            pos = bisect.bisect(chans, cur or 0)
+            i = pos - 1 if n > 0 else pos
+        target = chans[(i + n) % len(chans)]
+        if getattr(self, 'memory_bank', None) != bank and not self.memory_bank_select(bank):
+            return None
+        if not self.memory_select(target):
+            return None
+        # Update what the match uses now; the next poll corrects any difference.
+        e = idx[(bank, target)]
+        self.freq_hz, self.mode = e['freq_hz'], e['mode']
+        self.tsql_on = e.get('tone') == 2
+        self.tone_on = e.get('tone') == 1
+        return bank, target
+
+    def identify_memory(self) -> list:
+        """Memories whose frequency and mode equal the live ones, as
+        [(bank 1..5, ch, entry)]. The radio can't say which memory is active,
+        so this is an inference: a VFO tuned to the same frequency matches too.
+        ponytail: narrows by TONE/TSQL only, so some pairs stay ambiguous."""
+        idx = getattr(self, 'memory_index', None) or {}
+        if not self.freq_hz:
+            return []
+        m = [(b, c, e) for (b, c), e in sorted(idx.items())
+             if c < 100  # 100-109 are scan edges / call channels
+             and e['freq_hz'] == self.freq_hz and e['mode'] == self.mode]
+        if len(m) > 1:
+            live = 2 if self.tsql_on else 1 if self.tone_on else 0
+            same = [x for x in m if x[2].get('tone') == live]
+            m = same or m
+        return m
+
     # -- Polling --
 
     def poll_settings(self, abort: Optional[threading.Event] = None) -> None:
@@ -964,7 +1127,7 @@ class IC7100:
         getters = (self.get_split, self.get_rit_offset, self.get_rit_on,
                    self.get_xit_on, self.get_agc, self.get_nb, self.get_nr,
                    self.get_preamp, self.get_atten, self.get_if_shift,
-                   self.get_squelch, self.get_rf_power, self.get_mic_gain,
+                   self.get_squelch, self.get_rf_gain, self.get_rf_power, self.get_mic_gain,
                    self.get_af_level, self.get_ctcss, self.get_dtcs_on)
         for fn in getters:
             if abort is not None and abort.is_set():
@@ -976,7 +1139,7 @@ class IC7100:
         """The cheap cycle — freq/mode/PTT/S-meter/squelch_status. Suitable
         for a ~5 s loop. Skips remaining reads if *abort* fires."""
         for fn in (self.get_freq, self.get_mode, self.get_ptt,
-                   self.get_smeter, self.get_squelch_status):
+                   self.get_smeter, self.get_squelch_status, self.get_vd):
             if abort is not None and abort.is_set():
                 return
             fn()
@@ -986,8 +1149,12 @@ class IC7100:
         """TX meters — call this in a tight loop (~10 Hz) while transmitting
         so a GUI sees SSB drive in near-real-time."""
         self.get_po()
-        self.get_swr()
         self.get_alc()
+        self.get_comp()
+        # SWR and Id change slowly: one of them per cycle, in rotation.
+        slow = (self.get_swr, self.get_id)
+        self._tx_slow_i = (getattr(self, '_tx_slow_i', -1) + 1) % len(slow)
+        slow[self._tx_slow_i]()
         self._note_tx_peaks()
 
     # -- Settings persistence (JSON, XDG path) --

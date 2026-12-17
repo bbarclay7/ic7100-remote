@@ -245,3 +245,110 @@ class StaleTxMeterTests(unittest.TestCase):
         t.set_response(0x1c, 0x00, b'\x1c\x00\x00')   # radio says: not transmitting
         r.get_ptt()
         self.assertEqual((r.transmitting, r.po), (False, 0))
+
+
+class MemoryBankTests(unittest.TestCase):
+    def setUp(self):
+        self.t = MockCIVTransport()
+        self.r = IC7100(self.t)
+
+    def test_bank_select_sends_08_a0_with_bcd_bank(self):
+        self.assertTrue(self.r.memory_bank_select(5))  # E (banks are 1-based)
+        f = self.t.last_frame()
+        self.assertEqual(f[4:9], b'\x08\xa0\x00\x05\xfd'[:5])
+        self.assertEqual(self.r.memory_bank, 5)
+
+    def test_bank_select_rejects_out_of_range(self):
+        n = self.t.cmd_count()
+        self.assertFalse(self.r.memory_bank_select(0))
+        self.assertFalse(self.r.memory_bank_select(6))
+        self.assertEqual(self.t.cmd_count(), n)  # nothing sent
+
+
+# Real reply captured from an IC-7100: bank E (5), channel 12.
+E12 = bytes.fromhex(
+    "05 00 12 00 00 00 22 47 01 05 01 00 22 00 00 12 73 00 12 73 00 00 23 00 00 60 00 "
+    "43 51 43 51 43 51 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 00 00 00 "
+    "44 01 05 01 00 00 00 00 08 85 00 08 85 00 00 23 00 00 60 00 43 51 43 51 43 51 20 "
+    "20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 53 57 48 49 44 20 57 37 41 56 "
+    "4d 20 49 43 41 52")
+
+
+class MemoryNameTests(unittest.TestCase):
+    def setUp(self):
+        self.t = MockCIVTransport()
+        self.r = IC7100(self.t)
+
+    def test_read_entry_decodes_freq_mode_name(self):
+        self.assertEqual(len(E12), 114)
+        self.t.set_response(0x1a, 0x00, b'\x1a\x00' + E12)
+        e = self.r.memory_read_entry(5, 12)
+        self.assertEqual(e, {'freq_hz': 147_220_000, 'mode': 'FM',
+                             'name': 'SWHID W7AVM ICAR', 'tone': 2})
+        # request = 1A 00, bank BCD, channel BCD x2
+        self.assertEqual(self.t.last_frame()[4:10], b'\x1a\x00\x05\x00\x12\xfd'[:6])
+
+    def test_empty_slot_is_empty_dict(self):
+        self.t.set_response(0x1a, 0x00, b'\x1a\x00\x01\x00\x11\xff')
+        self.assertEqual(self.r.memory_read_entry(1, 11), {})
+
+    def test_identify_matches_freq_and_mode(self):
+        hit = {'freq_hz': 147_220_000, 'mode': 'FM', 'name': 'SWHID W7AVM ICAR'}
+        self.r.memory_index = {(5, 12): hit,
+                               (4, 3): dict(hit, mode='USB', name='other')}
+        self.r.freq_hz, self.r.mode = 147_220_000, 'FM'
+        self.assertEqual([(b, c) for b, c, _ in self.r.identify_memory()], [(5, 12)])
+        self.r.freq_hz = 147_225_000
+        self.assertEqual(self.r.identify_memory(), [])
+
+
+class ExtraMeterTests(unittest.TestCase):
+    def test_comp_vd_id_decode_and_commands(self):
+        t = MockCIVTransport(); r = IC7100(t)
+        t.set_response(0x15, 0x14, b'\x15\x14\x00\x00')
+        t.set_response(0x15, 0x15, b'\x15\x15\x01\x63')
+        t.set_response(0x15, 0x16, b'\x15\x16\x00\x42')
+        self.assertEqual((r.get_comp(), r.get_vd(), r.get_id()), (0, 163, 42))
+        self.assertEqual((r.comp, r.vd, r.idrain), (0, 163, 42))
+        cmds = [(f[4], f[5]) for f in t.sent]
+        self.assertEqual(cmds, [(0x15, 0x14), (0x15, 0x15), (0x15, 0x16)])
+
+
+class MemoryStepTests(unittest.TestCase):
+    def setUp(self):
+        self.t = MockCIVTransport(); self.r = IC7100(self.t)
+        def e(freq, tone, name): return {'freq_hz': freq, 'mode': 'FM', 'name': name, 'tone': tone}
+        self.r.memory_index = {
+            (5, 11): e(146_862_500, 2, 'NWHID'), (5, 12): e(147_220_000, 2, 'SWHID'),
+            (5, 25): e(147_220_000, 1, 'WISIM2'), (5, 106): e(146_520_000, 0, 'CALL'),
+            (2, 1): e(147_220_000, 1, 'W7AVM/S')}
+        self.r.freq_hz, self.r.mode = 147_220_000, 'FM'
+        self.r.tsql_on, self.r.tone_on = True, False      # TSQL -> E-12
+
+    def test_step_up_down_wrap_and_skip_call_channels(self):
+        self.assertEqual(self.r.memory_step(1), (5, 25))           # 12 -> 25
+        self.assertEqual(self.r.freq_hz, 147_220_000)
+        self.assertEqual(self.r.memory_step(1), (5, 11))           # 25 -> wrap to 11, 106 skipped
+        self.assertEqual(self.r.memory_step(-1), (5, 25))          # 11 -> wrap back to 25
+
+    def test_sends_bank_then_channel(self):
+        self.r.memory_step(1)
+        sent = [bytes(f[4:-1]) for f in self.t.sent]
+        self.assertEqual(sent, [b'\x08\xa0\x00\x05', b'\x08\x00\x25'])
+
+    def test_no_bank_known_returns_none_and_sends_nothing(self):
+        self.r.freq_hz = 100_000_000                               # matches nothing
+        self.assertIsNone(self.r.memory_step(1))
+        self.assertEqual(self.t.cmd_count(), 0)
+
+
+class RfGainTests(unittest.TestCase):
+    def test_rf_gain_uses_14_02_and_scales_to_percent(self):
+        t = MockCIVTransport(); r = IC7100(t)
+        self.assertTrue(r.set_rf_gain(100))                  # 100 % -> raw 255
+        f = t.last_frame()
+        self.assertEqual((f[4], f[5]), (0x14, 0x02))
+        self.assertEqual(f[6:8], b'\x02\x55')
+        t.set_response(0x14, 0x02, b'\x14\x02\x01\x28')    # raw 128
+        self.assertEqual(r.get_rf_gain(), 50)
+        self.assertEqual(r.rf_gain, 50)

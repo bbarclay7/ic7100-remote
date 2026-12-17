@@ -69,6 +69,9 @@ Manual page references (where given) are to the IC-7100 Full Manual.
 | `get_po` | `0x15 0x11` | — | TX power output meter, 2-byte BCD. |
 | `get_swr` | `0x15 0x12` | — | SWR meter, 2-byte BCD. |
 | `get_alc` | `0x15 0x13` | — | ALC meter, 2-byte BCD. |
+| `get_comp` | `0x15 0x14` | — | Speech-compressor level while transmitting, 0..255. Probed on a real IC-7100. |
+| `get_vd` | `0x15 0x15` | — | Supply voltage, 0..255 (the scale to volts is not linear; Hamlib's IC-7100 calibration table is a good starting point). |
+| `get_id` | `0x15 0x16` | — | Drain current, 0..255. |
 
 ### CTCSS
 
@@ -90,7 +93,7 @@ Manual page references (where given) are to the IC-7100 Full Manual.
 
 | Symbolic name | Opcode | Manual | Notes |
 |---|---|---|---|
-| `set/get_split` | `0x0F` | — | 1 byte: 0 simplex, 1 split. |
+| `set/get_split` | `0x0F` | — | 1 byte: `00` split off, `01` split on, `10` simplex, `11` DUP-, `12` DUP+. Reading `0F` returns split and duplex in the same byte, so DUP+/DUP- must not be taken for split. |
 | `set/get_rit_offset` | `0x21 0x00` | — | 3-byte signed BCD: 2 bytes magnitude LSB-first + 1 sign byte (0 +, 1 -). Range +/- 9.999 kHz. |
 | `set/get_rit_on` | `0x21 0x01` | — | 1 byte flag. |
 | `set/get_xit_on` | `0x21 0x02` | — | 1 byte flag. |
@@ -118,6 +121,7 @@ Manual page references (where given) are to the IC-7100 Full Manual.
 | Symbolic name | Opcode | Manual | Notes |
 |---|---|---|---|
 | `set/get_squelch` | `0x14 0x03` | — | 2-byte BCD level. |
+| `set/get_rf_gain` | `0x14 0x02` | — | 2-byte BCD level, 0..255 -> 0..100 %. |
 | `set/get_rf_power` | `0x14 0x0A` | — | 2-byte BCD level. |
 | `set/get_mic_gain` | `0x14 0x0B` | — | 2-byte BCD level. |
 | `set/get_af_level` | `0x14 0x01` | — | 2-byte BCD level. AF GAIN knob; physical speaker volume. |
@@ -134,6 +138,8 @@ Manual page references (where given) are to the IC-7100 Full Manual.
 | `memory_write` | `0x09` | — | Write current VFO contents into selected memory channel. |
 | `memory_to_vfo` | `0x0A` | — | Copy current memory contents into VFO. **See [corrections](#corrections-vs-other-implementations).** |
 | `memory_clear` | `0x0B` | — | Clear currently-selected memory channel. **See corrections.** |
+| `memory_bank_select` | `0x08 0xA0 [2-byte BCD bank]` | — | Bank 1..5 = A..E (1-based: sending 4 selects D). The radio cannot report which bank or VFO/MEM mode is active (a bare `08 A0` returns NG). |
+| `memory_read_entry` | `0x1A 0x00 [bank BCD1] [ch BCD2]` | — | One memory: 114-byte reply, bytes 4-8 frequency, byte 9 mode, byte 12 low nibble tone (0 off, 1 TONE, 2 TSQL), bytes 98-113 the 16-char name. An empty slot is a short reply ending `FF`. |
 | `memory_read` | `0x1A 0x00 [hi] [lo]` | — | Read raw memory channel contents. Channel format is radio-model-specific; the wrapper returns the raw payload. |
 
 ### DATA mode
