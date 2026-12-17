@@ -350,6 +350,26 @@
 
   <!-- Raw CI-V console (debug) -->
   <details class="ic-card">
+    <summary class="ic-card-title" style="cursor:pointer">Browser mic</summary>
+    <div class="ic-row" style="margin-top: var(--s-2)">
+      <span class="ic-label" style="min-width:60px" title="Processing applied to your browser microphone before it is sent. The radio's own compressor does not act on this audio.">Mic:</span>
+      <label><input type="checkbox" id="ic-swc-on"> compress</label>
+      <input id="ic-swc-amt" class="ic-slider" type="range" min="0" max="100" step="1" value="50" style="max-width:150px">
+      <span id="ic-swc-amt-val" class="ic-slider-val">50%</span>
+      <span class="sep">|</span>
+      <span class="ic-label">Level:</span>
+      <input id="ic-mic-level" class="ic-slider" type="range" min="0" max="200" step="1" value="100" style="max-width:150px">
+      <span id="ic-mic-level-val" class="ic-slider-val">100%</span>
+      <span class="sep">|</span>
+      <span class="ic-label" title="Gain after all processing. The radio's ALC saturates near -12 dBFS of USB drive, so the final peaks are usually best kept just under that.">TX trim:</span>
+      <input id="ic-tx-trim" class="ic-slider" type="range" min="-24" max="0" step="1" value="0" style="max-width:150px">
+      <span id="ic-tx-trim-val" class="ic-slider-val">0 dB</span>
+      <span class="sep">|</span>
+      <label><input type="checkbox" id="ic-preemph"> FM pre-emphasis</label>
+    </div>
+  </details>
+
+  <details class="ic-card">
     <summary class="ic-card-title" style="cursor:pointer">Raw CI-V Console</summary>
     <div class="ic-row" style="margin-top: var(--s-2)">
       <input id="ic-cat-in" class="ic-input w-cat" placeholder="hex bytes e.g. FE FE 88 E0 03 FD"

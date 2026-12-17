@@ -840,6 +840,7 @@ function pollStatus() {
     if (typeof s.freq === 'number') setFreqDisplay(s.freq);
     var modeEl = document.getElementById('ic-mode-cur');
     if (modeEl) modeEl.textContent = s.mode || '—';
+    if (s.mode !== window._icMode) { window._icMode = s.mode; swcApply(window._micChain); }
     var filtEl = document.getElementById('ic-filter-cur');
     if (filtEl) filtEl.textContent = (s.filter !== undefined) ? String(s.filter) : '—';
 
@@ -973,6 +974,7 @@ function icInit() {
   buildDtcsCodes();
   buildCtcssTones();
   initFreqDisplay();
+  initSwcControls();
   initTypedFreq();
   initRitDisplay();
   initTuningKnobs();
@@ -987,6 +989,95 @@ if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', icInit);
 } else {
   icInit();
+}
+
+// ── Browser-side mic processing ─────────────────────────────────────────
+// The radio's own speech compressor can't act on browser audio (it arrives over
+// USB in DATA mode), so level, compression, FM pre-emphasis and a safety clipper
+// happen here, before the audio is sent. Settings are remembered in this browser.
+var SWC = {on: false, amt: 50, level: 100, pre: true, trim: 0};
+try { var _sw = JSON.parse(localStorage.getItem('swc') || 'null'); if (_sw) SWC = Object.assign(SWC, _sw); } catch (_) {}
+SWC.trim = Math.max(-24, Math.min(0, +SWC.trim || 0));   // TX trim, dB, after all processing
+function swcSave() { try { localStorage.setItem('swc', JSON.stringify(SWC)); } catch (_) {} }
+// Amount 0-100 -> compressor settings. 0 = off-equivalent (ratio 1, no makeup).
+function swcParams(amt) {
+  var a = Math.max(0, Math.min(100, amt)) / 100;
+  return {threshold: -12 - 24 * a, ratio: 1 + 11 * a, makeupDb: 10 * a};
+}
+function swcIsFm() { return window._icMode === 'FM'; }
+// FM pre-emphasis: H(s) = (1 + s/wz) / (1 + s/wp), flat below ~700 Hz, +6 dB/octave up to ~4 kHz
+// (about +4.5 dB at 1 kHz, +11 dB at 3 kHz). A receiver de-emphasises FM by roughly the opposite,
+// and the radio's data input (which this panel uses) does not add it. First-guess curve, tune by ear.
+function preEmphCoefs(fs, fz, fp) {
+  var a = 2 * fs / (2 * Math.PI * fz), b = 2 * fs / (2 * Math.PI * fp), n = 1 + b;
+  return {ff: [(1 + a) / n, (1 - a) / n], fb: [1, (1 - b) / n]};
+}
+// Final safety stage: a soft clipper. Quiet audio passes unchanged (slope 1) and peaks are
+// bounded below 1/k, so the radio's ALC isn't slammed. (Web Audio has no true limiter.)
+function softClipCurve(k) {
+  var n = 2048, curve = new Float32Array(n);
+  for (var i = 0; i < n; i++) { var x = (i / (n - 1)) * 2 - 1; curve[i] = Math.tanh(k * x) / k; }
+  return curve;
+}
+// level -> compressor -> makeup -> [FM pre-emphasis] -> soft clip -> trim -> out
+function buildMicChain(stream) {
+  var AC = window.AudioContext || window.webkitAudioContext, ac;
+  try { ac = new AC({sampleRate: 48000}); } catch (_) { ac = new AC(); }
+  var src = ac.createMediaStreamSource(stream), dest = ac.createMediaStreamDestination();
+  var c = {ac: ac, inGain: ac.createGain(), comp: ac.createDynamicsCompressor(),
+           makeup: ac.createGain(), clip: ac.createWaveShaper(), trim: ac.createGain()};
+  c.clip.curve = softClipCurve(1.1); c.clip.oversample = '2x';
+  var pc = preEmphCoefs(ac.sampleRate, 700, 4000);
+  c.pre = ac.createIIRFilter(pc.ff, pc.fb);
+  src.connect(c.inGain); c.inGain.connect(c.comp); c.comp.connect(c.makeup);
+  c.clip.connect(c.trim); c.trim.connect(dest);
+  c.stream = dest.stream; c.track = dest.stream.getAudioTracks()[0];
+  swcApply(c);
+  if (ac.state === 'suspended') ac.resume();
+  return c;
+}
+function swcApply(c) {
+  preButton();
+  if (!c) return;
+  var p = swcParams(SWC.on ? SWC.amt : 0);
+  c.inGain.gain.value = Math.max(0, SWC.level) / 100;
+  c.trim.gain.value = Math.pow(10, SWC.trim / 20);
+  c.comp.threshold.value = p.threshold; c.comp.knee.value = 6; c.comp.ratio.value = p.ratio;
+  c.comp.attack.value = 0.005; c.comp.release.value = 0.15;
+  c.makeup.gain.value = Math.pow(10, p.makeupDb / 20);
+  var usePre = !!(SWC.pre && swcIsFm());
+  if (c.usePre !== usePre) {                 // reroute only when the pre-emphasis stage comes or goes
+    c.makeup.disconnect(); c.pre.disconnect();
+    if (usePre) { c.makeup.connect(c.pre); c.pre.connect(c.clip); } else c.makeup.connect(c.clip);
+    c.usePre = usePre;
+  }
+}
+function preButton() {
+  var b = document.getElementById('ic-preemph'); if (!b) return;
+  var fm = swcIsFm();
+  b.checked = !!SWC.pre; b.disabled = !fm;
+  b.title = fm ? 'Boosts the highs (about +4.5 dB at 1 kHz, +11 dB at 3 kHz) because the radio\'s data input does not add pre-emphasis and receivers expect it.'
+               : 'FM pre-emphasis applies only in FM (inactive in ' + (window._icMode || 'this mode') + ').';
+}
+function initSwcControls() {
+  var on = document.getElementById('ic-swc-on'), amt = document.getElementById('ic-swc-amt'),
+      lvl = document.getElementById('ic-mic-level'), trm = document.getElementById('ic-tx-trim'),
+      pre = document.getElementById('ic-preemph');
+  if (!on || !amt || !lvl || !trm || !pre) return;
+  function show() {
+    on.checked = !!SWC.on; amt.value = SWC.amt; lvl.value = SWC.level; trm.value = SWC.trim;
+    document.getElementById('ic-swc-amt-val').textContent = SWC.amt + '%';
+    document.getElementById('ic-mic-level-val').textContent = SWC.level + '%';
+    document.getElementById('ic-tx-trim-val').textContent = SWC.trim + ' dB';
+    preButton();
+  }
+  function changed() { swcSave(); show(); swcApply(window._micChain); }
+  on.onchange = function () { SWC.on = on.checked; changed(); };
+  amt.oninput = function () { SWC.amt = +amt.value; changed(); };
+  lvl.oninput = function () { SWC.level = +lvl.value; changed(); };
+  trm.oninput = function () { SWC.trim = +trm.value; changed(); };
+  pre.onchange = function () { SWC.pre = pre.checked; changed(); };
+  show();
 }
 
 // ── WebRTC audio (Phase 2) ──────────────────────────────────────────────
@@ -1030,9 +1121,14 @@ if (document.readyState === 'loading') {
     pc = new RTCPeerConnection({ iceServers: [] });
     if (micStream) {
       pc.addTransceiver('audio', { direction: 'sendrecv' });
-      micStream.getAudioTracks().forEach(function (t) {
-        pc.addTrack(t, micStream);
-      });
+      var chain = null;
+      try { chain = buildMicChain(micStream); } catch (e) {}
+      if (chain) {                         // processed mic (level / compressor / pre-emphasis / clipper)
+        window._micChain = chain;
+        pc.addTrack(chain.track, chain.stream);
+      } else {
+        micStream.getAudioTracks().forEach(function (t) { pc.addTrack(t, micStream); });
+      }
     } else {
       pc.addTransceiver('audio', { direction: 'recvonly' });
     }
@@ -1104,6 +1200,7 @@ if (document.readyState === 'loading') {
     }
     rxEl.srcObject = null;
     window._micOk = undefined; window._micWhy = '';
+    if (window._micChain) { try { window._micChain.ac.close(); } catch (e) {} window._micChain = null; }
     btn.textContent = 'Start audio';
     btn.disabled = false;
     setStatus('audio: off');
