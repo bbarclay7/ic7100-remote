@@ -44,6 +44,7 @@ class AlsaCapture:
         self._q: queue.Queue = queue.Queue(maxsize=buffer_frames)
         self._reader: Optional[threading.Thread] = None
         self._stop = threading.Event()
+        self._lock = threading.Lock()   # stop() vs the reader's respawn
 
     RETRY_S = 2.0                # how often to retry after the codec disappears
 
@@ -96,10 +97,15 @@ class AlsaCapture:
                 accum = b''
                 if self._stop.wait(self.RETRY_S):
                     break
-                try:
-                    self._proc = self._spawn()
-                except OSError:
-                    self._proc = None
+                # Under the lock, re-checking stop: else a stop() between the
+                # wait and the spawn would leave a new arecord holding the codec.
+                with self._lock:
+                    if self._stop.is_set():
+                        break
+                    try:
+                        self._proc = self._spawn()
+                    except OSError:
+                        self._proc = None
                 continue
             if reported and self._proc is not None and self._proc.poll() is None:
                 print(f"[audio] capture restored on {self.device}", flush=True)
@@ -127,15 +133,16 @@ class AlsaCapture:
 
     def stop(self) -> None:
         self._stop.set()
-        if self._proc:
+        with self._lock:
+            proc, self._proc = self._proc, None
+        if proc:
             try:
-                self._proc.terminate()
-                self._proc.wait(timeout=2)
+                proc.terminate()
+                proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                self._proc.kill()
+                proc.kill()
             except Exception:
                 pass
-        self._proc = None
         if self._reader:
             self._reader.join(timeout=1)
         self._reader = None

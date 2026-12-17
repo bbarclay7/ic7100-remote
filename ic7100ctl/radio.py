@@ -237,6 +237,12 @@ class IC7100:
         self._tx_t0 = 0.0
         self._tx_peaks = {}
         self._ptt_deadline: Optional[float] = None   # hold-to-talk: unkey after this (server watchdog)
+        # One key/unkey at a time. set_ptt() is several CI-V commands (DATA on,
+        # and in SPLIT two VFO swaps); the hold-to-talk watchdog and an HTTP
+        # request could otherwise interleave them and leave the wrong VFO
+        # selected or DATA mode on. Re-entrant: the server holds it around
+        # "check the deadline, then key/unkey".
+        self.ptt_lock = threading.RLock()
 
         # DATA mode (USB-D / FM-D / etc.) — controls which MOD INPUT the radio
         # uses on TX. With DATA OFF MOD=MIC and DATA MOD=USB configured on
@@ -354,6 +360,10 @@ class IC7100:
         exposes the still-non-data VFO and we end up with carrier + MIC. Only
         undo if WE engaged it.
         """
+        with self.ptt_lock:
+            return self._set_ptt_locked(on)
+
+    def _set_ptt_locked(self, on: bool) -> bool:
         if on and not self.data_mode:
             self.set_data_mode(True)
             if self.data_mode:
@@ -365,7 +375,11 @@ class IC7100:
                           data=bytes([0x01 if on else 0x00]))
         if ok:
             self._set_transmitting(on)
-        if not on and self._we_set_data_mode:
+        # Undo DATA only once the radio has confirmed the unkey. If the unkey
+        # got no answer the radio may still be transmitting, and DATA off would
+        # switch the modulation to the hand mic on the air. The flag stays set,
+        # so the retry (server PTT watchdog) undoes DATA when the unkey lands.
+        if ok and not on and self._we_set_data_mode:
             self.set_data_mode(False)
             if self.split and self.swap_vfo():
                 self.set_data_mode(False)

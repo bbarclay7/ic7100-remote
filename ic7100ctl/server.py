@@ -137,15 +137,38 @@ class RadioServer:
               flush=True)
 
     def _ptt_watchdog(self) -> None:
-        """Unkey if hold-to-talk keepalives stop arriving."""
-        while not self._poll_stop.wait(0.25):
-            r = self.radio
+        """Unkey when a PTT deadline has passed, and keep trying until the
+        radio confirms it.
+
+        The deadline is set by hold-to-talk (keepalives stopped), and also by
+        an unkey the radio did not confirm. Two rules make this safe:
+        - The unkey is sent whether or not `transmitting` says keyed. That flag
+          only changes on a confirmed reply, so a key-down whose reply was lost
+          (or that is still in progress) can show "not keyed" while it is.
+        - The deadline is cleared only after a confirmed unkey. One CI-V
+          command lost to RF while keyed must not leave the radio transmitting.
+        """
+        r = self.radio
+        failing = False
+        while not self._poll_stop.wait(1.0 if failing else 0.25):
             dl = getattr(r, '_ptt_deadline', None)
-            if dl is not None and time.monotonic() > dl:
-                r._ptt_deadline = None
-                if getattr(r, 'transmitting', False):
-                    print("[RadioServer] PTT hold lapsed, unkeying", flush=True)
-                    r.set_ptt(False)
+            if dl is None or time.monotonic() <= dl:
+                continue
+            with _ptt_lock(r):
+                dl = getattr(r, '_ptt_deadline', None)
+                if dl is None or time.monotonic() <= dl:
+                    continue                    # a keepalive or a release got in first
+                if not failing:
+                    print("[RadioServer] PTT deadline passed, unkeying", flush=True)
+                if r.set_ptt(False):
+                    r._ptt_deadline = None
+                    if failing:
+                        print("[RadioServer] unkey confirmed by the radio", flush=True)
+                    failing = False
+                elif not failing:
+                    print("[RadioServer] the radio did not confirm the unkey; "
+                          "retrying every second until it does", flush=True)
+                    failing = True
 
     def serve_forever(self) -> None:
         if self._httpd is None:
@@ -276,8 +299,7 @@ class RadioServer:
 
             tick += 1
             # Radio not answering (off?): poll every 2 s instead of hammering the port.
-            silent = t is not None and getattr(t, 'consecutive_timeouts', 0) >= 5
-            self._sleep(2.0 if silent else self.fast_interval)
+            self._sleep(2.0 if _radio_silent(t) else self.fast_interval)
 
     def _sleep(self, secs: float) -> None:
         # Wake up promptly on stop.
@@ -299,7 +321,7 @@ class RadioServer:
             # here so audio_rx is always None (the panel treats that as
             # "no audio" — fine for standalone CI-V-only use).
             'connected':         connected,
-            'radio_responding':  getattr(getattr(r, 't', None), 'consecutive_timeouts', 0) < 3,
+            'radio_responding':  not _radio_silent(getattr(r, 't', None) or getattr(r, 'transport', None)),
             'serial_connected':  connected,
             'endpoint_name':     'ic7100',
             'audio_rx':          bool(self.webrtc_bridge is not None),
@@ -487,25 +509,56 @@ def _tx_only(r, attr: str) -> int:
 
 PTT_HOLD_TIMEOUT = 1.5  # s without a hold keepalive before auto-unkey
 
+_FALLBACK_PTT_LOCK = threading.RLock()
+
+
+def _ptt_lock(r):
+    """The radio's PTT lock (a mock radio may not have one)."""
+    return getattr(r, 'ptt_lock', None) or _FALLBACK_PTT_LOCK
+
+
+def _radio_silent(t) -> bool:
+    """The radio has stopped answering CI-V (switched off?). One threshold for
+    the slower polling and for `radio_responding`."""
+    if t is None:
+        return False
+    return getattr(t, 'consecutive_timeouts', 0) >= getattr(t, 'QUIET_AFTER_TIMEOUTS', 5)
+
 
 def _cmd_ptt(r, p):
-    if 'state' in p:
-        on = bool(p['state'])
-    else:
-        on = not bool(getattr(r, 'transmitting', False))
-    if on and p.get('hold'):
-        # Hold-to-talk: the page re-sends this every ~500 ms while the button
-        # (or Space) is held; the watchdog unkeys if the keepalives stop
-        # (tab closed, network drop), so the radio can never stay keyed.
-        if p.get('keepalive') and not getattr(r, 'transmitting', False):
-            return _ok({'ptt': False})   # late keepalive after release: never re-key
-        r._ptt_deadline = time.monotonic() + PTT_HOLD_TIMEOUT
-        if getattr(r, 'transmitting', False):
-            return _ok({'ptt': True})    # keepalive only, already keyed
-    else:
-        r._ptt_deadline = None
-    ok = r.set_ptt(on)
-    return _ok({'ptt': on}) if ok else _fail('set_ptt NG')
+    # Under the PTT lock: the watchdog must never see a half-done key/unkey.
+    with _ptt_lock(r):
+        if 'state' in p:
+            on = bool(p['state'])
+        else:
+            on = not bool(getattr(r, 'transmitting', False))
+        if on and p.get('hold'):
+            # Hold-to-talk: the page re-sends this every ~500 ms while the button
+            # (or Space) is held; the watchdog unkeys if the keepalives stop
+            # (tab closed, network drop), so the radio can never stay keyed.
+            if getattr(r, 'transmitting', False):
+                r._ptt_deadline = time.monotonic() + PTT_HOLD_TIMEOUT
+                return _ok({'ptt': True})    # keepalive only, already keyed
+            if p.get('keepalive'):
+                return _ok({'ptt': False})   # late keepalive after release, or the
+                                             # server unkeyed: never re-key
+            # Deadline first: if keying hangs or its reply is lost, the
+            # watchdog still unkeys (it does not trust `transmitting`).
+            r._ptt_deadline = time.monotonic() + PTT_HOLD_TIMEOUT
+            ok = r.set_ptt(True)
+            if ok:
+                # Count from when the radio keyed, not from the request: DATA on,
+                # SPLIT swaps and the key can take longer than the timeout.
+                r._ptt_deadline = time.monotonic() + PTT_HOLD_TIMEOUT
+            return _ok({'ptt': True}) if ok else _fail('set_ptt NG')
+        ok = r.set_ptt(on)
+        if on:
+            r._ptt_deadline = None           # a latched key (no hold): no deadline, as before
+        elif ok:
+            r._ptt_deadline = None
+        else:
+            r._ptt_deadline = time.monotonic()   # unkey not confirmed: the watchdog retries
+        return _ok({'ptt': on}) if ok else _fail('set_ptt NG')
 
 
 def _cmd_vfo(r, p):

@@ -171,8 +171,12 @@ class WebRTCBridge:
         then is browser mic audio played. (The audio starts flowing the instant
         the button goes down, a moment before the radio reports it is keyed.)"""
         r = self.radio
-        return bool(getattr(r, 'transmitting', False)
-                    or getattr(r, '_ptt_deadline', None))
+        if getattr(r, 'transmitting', False):
+            return True
+        # A deadline in the past means "unkey pending" (the watchdog is
+        # retrying an unconfirmed unkey): no new audio for that.
+        dl = getattr(r, '_ptt_deadline', None)
+        return dl is not None and time.monotonic() <= dl
 
     def start(self) -> None:
         if self._thread:
