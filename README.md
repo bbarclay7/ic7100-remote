@@ -60,6 +60,10 @@ Then point a browser at <http://localhost:8080/>.
 - **Split-mode aware DATA-mode toggle** around PTT. DATA mode is per-VFO/mode
   on the IC-7100; in split the radio's TX side is the inactive VFO, so the
   toggle hits both VFOs before keying.
+- **Hold-to-talk PTT (v0.4+).** Hold the PTT button or the Space bar. The
+  page sends keepalives while held; if they stop (tab closed, network gone)
+  the server unkeys by itself after 1.5 s, and keeps retrying until the radio
+  confirms it.
 - **USB audio codec auto-detect** by USB VID:PID (PCM2901, `08bb:2901`). The
   IC-7100's codec doesn't advertise itself as "ICOM" or "IC-7100" — keyword
   matching `arecord -l` finds nothing.
@@ -139,7 +143,9 @@ for the opcode table and the corrections vs other published implementations.
 ## Thanks
 
 - Brandon Barclay (AK6MJ, [@bbarclay7](https://github.com/bbarclay7)) for v0.3.0: the correct CTCSS tone
-  format and TONE / TSQL commands, clean browser mic audio, transmit-only meters and the memory bank notes.
+  format and TONE / TSQL commands, clean browser mic audio, transmit-only meters and the memory bank notes;
+  and for v0.4.0: hold-to-talk PTT with an auto-unkey watchdog, mic audio only while keyed, sound card
+  respawn, one log line per transmission and a quiet log when the radio is off.
 
 ## License
 

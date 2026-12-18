@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ic7100ctl"
-version = "0.3.0"
+version = "0.4.0"
 description = "Fast, direct-CI-V web control panel for the Icom IC-7100"
 readme = "README.md"
 license = { file = "LICENSE" }
