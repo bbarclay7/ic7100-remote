@@ -1144,6 +1144,12 @@ class IC7100:
                 return
             fn()
             time.sleep(0.002)
+        # Front-panel knobs: one per cycle, so turning them shows within ~2 s
+        # instead of waiting for the slow settings group (~10 s).
+        if abort is None or not abort.is_set():
+            knobs = (self.get_squelch, self.get_rf_gain, self.get_rf_power)
+            self._knob_i = (getattr(self, '_knob_i', -1) + 1) % len(knobs)
+            knobs[self._knob_i]()
 
     def poll_meters_tx(self) -> None:
         """TX meters — call this in a tight loop (~10 Hz) while transmitting

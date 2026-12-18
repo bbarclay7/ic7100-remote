@@ -352,3 +352,15 @@ class RfGainTests(unittest.TestCase):
         t.set_response(0x14, 0x02, b'\x14\x02\x01\x28')    # raw 128
         self.assertEqual(r.get_rf_gain(), 50)
         self.assertEqual(r.rf_gain, 50)
+
+
+class FrontPanelKnobTests(unittest.TestCase):
+    def test_fast_poll_reads_one_knob_per_cycle(self):
+        t = MockCIVTransport()
+        r = IC7100(t)
+        seen = []
+        for name in ('get_squelch', 'get_rf_gain', 'get_rf_power'):
+            setattr(r, name, lambda n=name: seen.append(n))
+        for _ in range(4):
+            r.poll_fast()
+        self.assertEqual(seen, ['get_squelch', 'get_rf_gain', 'get_rf_power', 'get_squelch'])
