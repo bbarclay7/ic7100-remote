@@ -90,7 +90,7 @@ Manual page references (where given) are to the IC-7100 Full Manual.
 
 | Symbolic name | Opcode | Manual | Notes |
 |---|---|---|---|
-| `set/get_split` | `0x0F` | — | 1 byte: 0 simplex, 1 split. |
+| `set/get_split` | `0x0F` | — | 1 byte. Set: 0 off, 1 split. A read can also return `10` simplex, `11` DUP-, `12` DUP+, which are not split. |
 | `set/get_rit_offset` | `0x21 0x00` | — | 3-byte signed BCD: 2 bytes magnitude LSB-first + 1 sign byte (0 +, 1 -). Range +/- 9.999 kHz. |
 | `set/get_rit_on` | `0x21 0x01` | — | 1 byte flag. |
 | `set/get_xit_on` | `0x21 0x02` | — | 1 byte flag. |

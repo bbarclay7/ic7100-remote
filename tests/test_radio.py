@@ -245,3 +245,11 @@ class StaleTxMeterTests(unittest.TestCase):
         t.set_response(0x1c, 0x00, b'\x1c\x00\x00')   # radio says: not transmitting
         r.get_ptt()
         self.assertEqual((r.transmitting, r.po), (False, 0))
+
+
+class DuplexIsNotSplitTests(unittest.TestCase):
+    def test_only_01_means_split(self):
+        r = IC7100(MockCIVTransport())
+        for byte, split in ((0x00, False), (0x01, True), (0x10, False), (0x11, False), (0x12, False)):
+            r._txn = lambda *a, b=byte, **k: bytes([0x0f, b])
+            self.assertIs(r.get_split(), split, hex(byte))
